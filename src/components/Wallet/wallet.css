@@ -37,7 +37,7 @@
   padding: 0.1rem 0.4rem;
   border-radius: var(--radius-full);
   background: var(--accent-transparent);
-  color: var(--accent);
+  color: var(--text);
   margin-left: 0.5rem;
 }
 
@@ -318,6 +318,16 @@
   margin-top: 0.25rem;
 }
 
+.wallet-dropdown-error {
+  color: var(--danger);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  margin-top: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--danger-transparent);
+  border-radius: var(--radius-sm);
+}
+
 .wallet-dropdown-actions {
   padding: 0.5rem;
 }
@@ -399,4 +409,90 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Organization switcher inside the wallet dropdown */
+.wallet-org-switcher {
+  border-top: 1px solid var(--border);
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.wallet-org-header {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wallet-org-current {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.wallet-org-links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.wallet-org-link {
+  color: var(--accent);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+}
+
+.wallet-org-empty {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.wallet-org-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.wallet-org-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.wallet-org-input-row {
+  display: flex;
+  gap: 0.375rem;
+}
+
+.wallet-org-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8125rem;
+}
+
+.wallet-org-save {
+  padding: 0.375rem 0.625rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
 }

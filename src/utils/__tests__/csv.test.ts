@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ValidationTask } from '../../Zustand/Store';
-import type { Transaction } from '../../pages/VaultTransactions';
+import type { VaultActivityRecord } from '../../services/vaultService';
 import {
   NON_FINITE_NUMERIC_PLACEHOLDER,
+  buildVaultTransactionsFilename,
+  buildVaultsFilename,
   downloadCsv,
+  exportTransactionsCsv,
   normalizeNumericCell,
+  sanitizeFilenameSegment,
   toCsv,
+  type VaultCsvRow,
 } from '../csv';
 
 const baseTask = (overrides: Partial<ValidationTask> = {}): ValidationTask => ({
@@ -125,11 +130,9 @@ describe('toCsv', () => {
       type: 'create' as const,
       vault: 'Alpha, Vault',
       amount: 100,
-      fee: 0.0001,
       status: 'confirmed' as const,
       timestamp: new Date('2026-01-01T00:00:00.000Z'),
       hash: 'hash123',
-      block: 12345,
       from: 'G1',
       to: 'G2',
       memo: 'Initial, deposit',
@@ -191,16 +194,14 @@ describe('toCsv', () => {
   });
 });
 
-const baseTx = (overrides: Partial<Transaction> = {}): Transaction => ({
+const baseTx = (overrides: Partial<VaultActivityRecord> = {}): VaultActivityRecord => ({
   id: 'tx-001',
   type: 'create',
   vault: 'Alpha Vault',
   amount: 100,
-  fee: 0.0001,
   status: 'confirmed',
   timestamp: new Date('2026-01-01T00:00:00.000Z'),
   hash: 'hash123',
-  block: 12345,
   from: 'G1',
   to: 'G2',
   memo: '',
@@ -243,7 +244,7 @@ describe('normalizeNumericCell', () => {
 
 describe('toCsv transaction numeric normalization', () => {
   const TX_HEADER =
-    'ID,Type,Vault,Amount (XLM),Fee (XLM),Status,Timestamp,Hash,Block,From,To,Memo';
+    'ID,Type,Vault,Amount (USDC),Fee (USDC),Status,Timestamp,Hash,Block,From,To,Memo';
 
   it('normalizes amount and fee before formula escaping', () => {
     const tx = baseTx({ amount: 12500.5, fee: 0.00012 });
@@ -253,11 +254,25 @@ describe('toCsv transaction numeric normalization', () => {
     expect(lines[1]).toContain(',12500.5,0.00012,');
   });
 
+  it('renders em dash placeholders when fee and block are absent', () => {
+    const tx = baseTx({ fee: undefined, block: undefined });
+    const result = toCsv([tx], 'transactions');
+    const lines = result.split('\r\n');
+    expect(lines[0]).toBe(TX_HEADER);
+    expect(lines[1]).toContain('tx-001,create,Alpha Vault,100,—,confirmed,2026-01-01T00:00:00.000Z,hash123,—,G1,G2,');
+  });
+
+  it('renders em dash placeholder when only fee is absent', () => {
+    const tx = baseTx({ fee: undefined });
+    const result = toCsv([tx], 'transactions');
+    expect(result).toContain(',100,—,confirmed,');
+  });
+
   it('replaces NaN amount and Infinity fee with the safe placeholder', () => {
     const tx = baseTx({ amount: NaN, fee: Infinity });
     const result = toCsv([tx], 'transactions');
     expect(result).toContain(
-      `tx-001,create,Alpha Vault,,,confirmed,2026-01-01T00:00:00.000Z,hash123,12345,G1,G2,`,
+      `tx-001,create,Alpha Vault,,,confirmed,2026-01-01T00:00:00.000Z,hash123,—,G1,G2,`,
     );
   });
 
@@ -384,5 +399,140 @@ describe('downloadCsv', () => {
     expect(blobMock).toHaveBeenCalledWith(['\uFEFFa,b,c'], { type: 'text/csv;charset=utf-8;' });
 
     global.Blob = originalBlob;
+  });
+});
+
+describe('sanitizeFilenameSegment', () => {
+  it('strips path traversal characters', () => {
+    expect(sanitizeFilenameSegment('../x')).toBe('x');
+  });
+
+  it('keeps only alphanumerics, underscores and hyphens', () => {
+    expect(sanitizeFilenameSegment('vault_01-ABC')).toBe('vault_01-ABC');
+    expect(sanitizeFilenameSegment('a b/c\\d:e*f?g')).toBe('abcdefg');
+  });
+
+  it('returns an empty string for input with no safe characters', () => {
+    expect(sanitizeFilenameSegment('../..')).toBe('');
+  });
+});
+
+describe('buildVaultTransactionsFilename', () => {
+  it('builds the vault transactions filename with a YYYYMMDD date', () => {
+    const date = new Date('2026-03-04T12:00:00.000Z');
+    expect(buildVaultTransactionsFilename('vault-123', date)).toBe(
+      'vault-vault-123-transactions-20260304.csv',
+    );
+  });
+
+  it('sanitises a traversal-style vault id', () => {
+    const date = new Date('2026-03-04T12:00:00.000Z');
+    expect(buildVaultTransactionsFilename('../x', date)).toBe('vault-x-transactions-20260304.csv');
+  });
+});
+
+describe('exportTransactionsCsv', () => {
+  it('calls downloadCsv once with the transactions CSV and filename', () => {
+    const downloadSpy = vi.fn();
+    const rows = [
+      baseTx({ id: 'tx-001', amount: 1.5, fee: 0.25 }),
+      baseTx({ id: 'tx-002', amount: 2.5, fee: 0.5 }),
+    ];
+
+    exportTransactionsCsv(rows, 'vault-abc-transactions-20260304.csv', downloadSpy);
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    const [csv, filename] = downloadSpy.mock.calls[0];
+    expect(filename).toBe('vault-abc-transactions-20260304.csv');
+    expect(csv).toBe(toCsv(rows, 'transactions'));
+    expect(csv.split('\r\n')).toHaveLength(3);
+  });
+
+  it('escapes a memo beginning with = with a leading apostrophe', () => {
+    const downloadSpy = vi.fn();
+    const rows = [baseTx({ memo: '=HYPERLINK("http://evil")' })];
+
+    exportTransactionsCsv(rows, 'vault-abc-transactions-20260304.csv', downloadSpy);
+
+    const [csv] = downloadSpy.mock.calls[0];
+    expect(csv).toContain('"\'=HYPERLINK(""http://evil"")"');
+  });
+
+  it('formats amounts and fees to 7 decimals through normalizeNumericCell', () => {
+    const downloadSpy = vi.fn();
+    const rows = [baseTx({ amount: 1.23456789, fee: 0.00000012 })];
+
+    exportTransactionsCsv(rows, 'vault-abc-transactions-20260304.csv', downloadSpy);
+
+    const [csv] = downloadSpy.mock.calls[0];
+    expect(csv).toContain(',1.2345679,0.0000001,');
+  });
+});
+
+describe("toCsv(..., 'vaults')", () => {
+  const baseVault = (overrides: Partial<VaultCsvRow> = {}): VaultCsvRow => ({
+    id: 'vault-1',
+    name: 'Emergency Fund',
+    status: 'active',
+    amount: 1000,
+    currency: 'USDC',
+    deadline: '2026-12-31T00:00:00.000Z',
+    creatorAddress: 'GCREATOR123',
+    verifierAddress: 'GVERIFIER456',
+    successAddress: 'GSUCCESS789',
+    failureAddress: 'GFAILURE000',
+    milestones: [
+      { status: 'validated' },
+      { status: 'pending' },
+      { status: 'validated' },
+    ],
+    ...overrides,
+  });
+
+  it('returns only the header row for an empty array', () => {
+    expect(toCsv([], 'vaults')).toBe(
+      'ID,Name,Status,Amount,Currency,Deadline,Creator,Verifier,Success Destination,Failure Destination,Milestones',
+    );
+  });
+
+  it('formats vault rows with all columns and milestones validated/total', () => {
+    const csv = toCsv([baseVault()], 'vaults');
+    const lines = csv.split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(
+      'vault-1,Emergency Fund,active,1000,USDC,2026-12-31T00:00:00.000Z,GCREATOR123,GVERIFIER456,GSUCCESS789,GFAILURE000,2/3',
+    );
+  });
+
+  it('neutralises formula-injection names starting with =, +, -, or @', () => {
+    const vaults = [
+      baseVault({ id: 'v-eq', name: '=HYPERLINK("http://evil")' }),
+      baseVault({ id: 'v-plus', name: '+1+1' }),
+      baseVault({ id: 'v-minus', name: '-1+1' }),
+      baseVault({ id: 'v-at', name: '@SUM(A1)' }),
+    ];
+    const csv = toCsv(vaults, 'vaults');
+    expect(csv).toContain('"\'=HYPERLINK(""http://evil"")"');
+    expect(csv).toContain("'+1+1");
+    expect(csv).toContain("'-1+1");
+    expect(csv).toContain("'@SUM(A1)");
+  });
+
+  it('keeps 7-decimal precision for small amounts like 0.0000001', () => {
+    const csv = toCsv([baseVault({ amount: 0.0000001 })], 'vaults');
+    expect(csv).toContain(',0.0000001,USDC,');
+  });
+});
+
+describe('buildVaultsFilename', () => {
+  it('includes scope and date when status is all or omitted', () => {
+    const date = new Date('2026-12-19T12:00:00.000Z');
+    expect(buildVaultsFilename('mine', 'all', date)).toBe('vaults-mine-20261219.csv');
+    expect(buildVaultsFilename('all', undefined, date)).toBe('vaults-all-20261219.csv');
+  });
+
+  it('includes active status filter in the filename when status is not all', () => {
+    const date = new Date('2026-12-19T12:00:00.000Z');
+    expect(buildVaultsFilename('mine', 'active', date)).toBe('vaults-mine-active-20261219.csv');
   });
 });

@@ -1,5 +1,9 @@
 # Contributing
 
+## Package Manager
+
+Only **pnpm** is supported for the app (`"packageManager": "pnpm@10.20.0"` in `package.json`; CI installs with `pnpm install --frozen-lockfile`). Do not use `npm install` at the root — the root `package-lock.json` is ignored and `pnpm-lock.yaml` is the single source of truth. Use `corepack enable` (or `npx only-allow pnpm` as a local guard) to avoid accidentally installing with another package manager. `design-system/` is managed separately with its own `package-lock.json`.
+
 ## Test Setup
 
 The project uses **two separate test runners** that must not be mixed.
@@ -14,13 +18,13 @@ Covers all files under `src/` (`*.test.ts` and `*.test.tsx`).
 
 ```bash
 # Run once with coverage (CI mode)
-npm test
+pnpm test
 
 # Interactive watch mode
-npm run test:watch
+pnpm run test:watch
 
 # Run a single file
-npx vitest run src/components/__tests__/NavLink.test.tsx
+pnpm exec vitest run src/components/__tests__/NavLink.test.tsx
 ```
 
 Coverage is written to `coverage/`. Open `coverage/index.html` for the HTML report.
@@ -43,20 +47,20 @@ Covers files under `design-system/src/`.
 cd design-system
 
 # Run once
-npm test
+pnpm test
 
 # Interactive watch mode
-npm run test:watch
+pnpm run test:watch
 ```
 
 ## Linting
 
 ```bash
 # App
-npm run lint
+pnpm run lint
 
 # Design-system
-cd design-system && npm run lint
+cd design-system && pnpm run lint
 ```
 
 ## Branch Naming
@@ -72,3 +76,26 @@ Examples: `feat/vault-filter`, `test/navlink-coverage`, `docs/contributing-guide
 - PRs are expected to land within **96 hours** of being opened.
 - Keep the diff focused — one concern per PR.
 - Every new or changed line of testable code should maintain or improve coverage above the thresholds above.
+
+## Internationalization (i18n) — Adding a Locale
+
+All user-facing copy for migrated surfaces lives in `src/i18n/`. The English catalog (`src/i18n/en.ts`) is the source of truth for `MessageKey` — referencing a missing key fails `tsc`.
+
+To add a new locale (for example, French `fr`):
+
+1. **Create a catalog file** `src/i18n/fr.ts` typed as `PartialMessageCatalog` (any omitted key falls back to English and logs a dev-only warning once):
+   ```ts
+   import type { PartialMessageCatalog } from './types';
+
+   export const fr: PartialMessageCatalog = {
+     'home.hero.title': '...',
+   };
+   ```
+2. **Register the locale** in `src/i18n/types.ts`:
+   - Add `'fr'` to `SUPPORTED_LOCALES`.
+   - Add its display name to `LOCALE_LABELS` (e.g. `fr: 'Français'`).
+3. **Wire the catalog** in `src/i18n/translate.ts` by adding `fr` to `CATALOGS` and re-exporting it from `src/i18n/index.ts`.
+4. **Interpolation & plurals**:
+   - Use `{name}` placeholders for dynamic values: `t('dashboard.atRisk.title', { count: 3 })`.
+   - Use `singular|plural` with a numeric `{count}` param for pluralized messages; `Intl.PluralRules` selects the appropriate form for the active locale.
+5. **Verify**: Run `pnpm test` and `pnpm run lint` to confirm all existing tests and `src/i18n/__tests__/i18n.test.tsx` pass.

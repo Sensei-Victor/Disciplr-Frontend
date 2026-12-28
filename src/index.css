@@ -1,60 +1,5 @@
 :root {
   --overlay-backdrop: rgba(0, 0, 0, 0.5);
-  /* Light theme (default) */
-  --bg: #f9fafb;
-  --surface: #f3f4f6;
-  --surface-raised: #e5e7eb;
-  --border: #e5e7eb;
-  --text: #111827;
-  --muted: #4b5563;
-  --accent: #00c389;
-  --accent-dim: #00996e;
-  --accent-transparent: rgba(0, 195, 137, 0.1);
-  --hover: #e5e7eb;
-  --danger: #dc2626;
-  --danger-transparent: rgba(220, 38, 38, 0.1);
-  --success: #059669;
-  --success-transparent: rgba(5, 153, 103, 0.1);
-  --warning: #d97706;
-  --warning-transparent: rgba(217, 119, 6, 0.1);
-  --info: #2563eb;
-
-  /* Shadow scale — mirrors design-system/tokens/shadows.json */
-  --shadow-level-1: 0px 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow-level-2: 0px 1px 3px rgba(0, 0, 0, 0.1), 0px 1px 2px rgba(0, 0, 0, 0.06);
-  --shadow-level-3: 0px 4px 6px -1px rgba(0, 0, 0, 0.1), 0px 2px 4px -1px rgba(0, 0, 0, 0.06);
-  --shadow-level-4: 0px 10px 15px -3px rgba(0, 0, 0, 0.1), 0px 4px 6px -2px rgba(0, 0, 0, 0.05);
-  --shadow-level-5: 0px 20px 25px -5px rgba(0, 0, 0, 0.1), 0px 10px 10px -5px rgba(0, 0, 0, 0.04);
-
-  /* Border radius scale — mirrors design-system/tokens/borders.json */
-  --radius-none: 0px; /* sharp corners */
-  --radius-sm: 4px; /* inputs, tags */
-  --radius-md: 8px; /* buttons, cards */
-  --radius-lg: 12px; /* large cards, dropdowns */
-  --radius-xl: 16px; /* modals, hero cards */
-  --radius-full: 9999px; /* pills, avatars */
-  /* Legacy alias — kept for backward compatibility, resolves to md */
-  --radius: var(--radius-md);
-
-  /* Border width scale — mirrors design-system/tokens/borders.json */
-  --border-width-0: 0px;
-  --border-width-1: 1px; /* default */
-  --border-width-2: 2px; /* emphasis */
-  --border-width-4: 4px; /* strong emphasis */
-
-  /* Focus ring — mirrors design-system/tokens/borders.json border.focusRing */
-  --focus-ring-width: 2px;
-  --focus-ring-offset: 2px;
-  --focus-ring-color: #1e40af;
-
-  /* Semantic border colors — light-mode defaults; overridden in dark theme below */
-  --border-default: #e5e7eb;
-  --border-subtle: #f3f4f6;
-  --border-emphasis: #d1d5db;
-  --border-interactive: #1e40af;
-  --border-error: #dc2626;
-  --border-success: #059669;
-
   --font-sans: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif";
 
   /* Spacing tokens */
@@ -119,59 +64,6 @@
   --font-family-mono:
     "JetBrains Mono", "SF Mono", Monaco, "Cascadia Code", monospace;
 
-  /* Z-index layering scale — mirrors design-system/tokens/z-index.json */
-  --z-index-base: 0;
-  --z-index-header: 100;
-  --z-index-tooltip: 150;
-  --z-index-drawer: 200;
-  --z-index-modal: 300;
-  --z-index-toast: 400;
-
-  /* Opacity scale — mirrors design-system/tokens/opacity.json */
-  --opacity-disabled: 0.5;
-  --opacity-backdrop: 0.5;
-  --opacity-hover: 0.08;
-  --opacity-muted: 0.72;
-
-  /* Chart palette — mirrors design-system/tokens/colors.json color.chart */
-
-  /* Categorical series */
-  --color-chart-categorical-1: #1E40AF;
-  --color-chart-categorical-2: #0D9488;
-  --color-chart-categorical-3: #D97706;
-  --color-chart-categorical-4: #6D28D9;
-  --color-chart-categorical-5: #BE185D;
-
-  /* Sequential ramp */
-  --color-chart-sequential-1: #E0F2FE;
-  --color-chart-sequential-2: #7DD3FC;
-  --color-chart-sequential-3: #0EA5E9;
-  --color-chart-sequential-4: #0369A1;
-  --color-chart-sequential-5: #0C4A6E;
-
-  /* Chart structural tokens */
-  --color-chart-axis: #6B7280;
-  --color-chart-grid: #E5E7EB;
-
-  /* Chart tooltip surface */
-  --color-chart-tooltipBg: #FFFFFF;
-  --color-chart-tooltipBorder: #E5E7EB;
-  --color-chart-tooltipText: #111827;
-  --color-chart-tooltipLabel: #6B7280;
-
-  /* Motion scale — mirrors design-system/tokens/motion.json */
-  --duration-micro: 100ms;
-  --duration-fast: 150ms;
-  --duration-normal: 200ms;
-  --duration-moderate: 300ms;
-  --duration-slow: 400ms;
-  --duration-slower: 500ms;
-
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-out: cubic-bezier(0, 0, 0.2, 1);
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --ease-bounce: cubic-bezier(0.68, -0.55, 0.265, 1.55);
-  --ease-smooth: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 /* Responsive breakpoints - update CSS variables */
@@ -293,164 +185,6 @@
   font-family: var(--font-family-mono);
 }
 
-/* Dark theme - auto if OS prefers dark */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111827;
-    --surface: #1f2937;
-    --surface-raised: #374151;
-    --border: #4b5563;
-    --text: #f9fafb;
-    /* #D1D5DB on #111827 ≈ 12:1 — AA for normal text at caption sizes (12–14px) */
-    --muted: #d1d5db;
-    --accent: #14b8a6;
-    --accent-dim: #0d9488;
-    --accent-transparent: rgba(20, 184, 166, 0.1);
-    --hover: #374151;
-    --danger: #ef4444;
-    --danger-transparent: rgba(239, 68, 68, 0.1);
-    --success: #10b981;
-    --success-transparent: rgba(16, 185, 129, 0.1);
-    --warning: #f59e0b;
-    --warning-transparent: rgba(245, 158, 11, 0.1);
-    --info: #60a5fa;
-
-    /* Semantic border colors — dark mode (mirrors borders.json border.color.dark) */
-    --border-default: #4b5563;
-    --border-subtle: #1f2937;
-    --border-emphasis: #374151;
-    --border-interactive: #3b82f6;
-    --border-error: #ef4444;
-    --border-success: #10b981;
-    --focus-ring-color: #3b82f6;
-
-    /* Shadow scale — dark mode (mirrors shadows.json dark values) */
-    --shadow-level-1: 0px 1px 3px rgba(0, 0, 0, 0.5);
-    --shadow-level-2: 0px 1px 4px rgba(0, 0, 0, 0.5), 0px 1px 3px rgba(0, 0, 0, 0.3);
-    --shadow-level-3: 0px 4px 8px -1px rgba(0, 0, 0, 0.5), 0px 2px 5px -1px rgba(0, 0, 0, 0.3);
-    --shadow-level-4: 0px 10px 18px -3px rgba(0, 0, 0, 0.5), 0px 4px 8px -2px rgba(0, 0, 0, 0.3);
-    --shadow-level-5: 0px 20px 30px -5px rgba(0, 0, 0, 0.5), 0px 10px 12px -5px rgba(0, 0, 0, 0.3);
-
-    /* Chart palette — dark mode overrides (mirrors colors.json color.chart dark values) */
-
-    /* Categorical series */
-    --color-chart-categorical-1: #3B82F6;
-    --color-chart-categorical-2: #14B8A6;
-    --color-chart-categorical-3: #F59E0B;
-    --color-chart-categorical-4: #8B5CF6;
-    --color-chart-categorical-5: #EC4899;
-
-    /* Sequential ramp */
-    --color-chart-sequential-1: #0C4A6E;
-    --color-chart-sequential-2: #0369A1;
-    --color-chart-sequential-3: #0EA5E9;
-    --color-chart-sequential-4: #7DD3FC;
-    --color-chart-sequential-5: #E0F2FE;
-
-    /* Chart structural tokens */
-    --color-chart-axis: #9CA3AF;
-    --color-chart-grid: #1F2937;
-
-    /* Chart tooltip surface */
-    --color-chart-tooltipBg: #0C101A;
-    --color-chart-tooltipBorder: #1E2D42;
-    --color-chart-tooltipText: #E8EDF5;
-    --color-chart-tooltipLabel: #6B7A8F;
-  }
-}
-
-/* Manual dark theme override (if user selects dark) */
-:root[data-theme="dark"] {
-  --bg: #111827;
-  --surface: #1f2937;
-  --surface-raised: #374151;
-  --border: #4b5563;
-  --text: #f9fafb;
-  /* #D1D5DB on #111827 ≈ 12:1 — AA for normal text at caption sizes (12–14px) */
-  --muted: #d1d5db;
-  --accent: #14b8a6;
-  --accent-dim: #0d9488;
-  --accent-transparent: rgba(20, 184, 166, 0.1);
-  --hover: #374151;
-  --danger: #ef4444;
-  --danger-transparent: rgba(239, 68, 68, 0.1);
-  --success: #10b981;
-  --success-transparent: rgba(16, 185, 129, 0.1);
-  --warning: #f59e0b;
-  --warning-transparent: rgba(245, 158, 11, 0.1);
-  --info: #60a5fa;
-
-  /* Semantic border colors — dark mode (mirrors borders.json border.color.dark) */
-  --border-default: #4b5563;
-  --border-subtle: #1f2937;
-  --border-emphasis: #374151;
-  --border-interactive: #3b82f6;
-  --border-error: #ef4444;
-  --border-success: #10b981;
-  --focus-ring-color: #3b82f6;
-
-  /* Shadow scale — dark mode (mirrors shadows.json dark values) */
-  --shadow-level-1: 0px 1px 3px rgba(0, 0, 0, 0.5);
-  --shadow-level-2: 0px 1px 4px rgba(0, 0, 0, 0.5), 0px 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-level-3: 0px 4px 8px -1px rgba(0, 0, 0, 0.5), 0px 2px 5px -1px rgba(0, 0, 0, 0.3);
-  --shadow-level-4: 0px 10px 18px -3px rgba(0, 0, 0, 0.5), 0px 4px 8px -2px rgba(0, 0, 0, 0.3);
-  --shadow-level-5: 0px 20px 30px -5px rgba(0, 0, 0, 0.5), 0px 10px 12px -5px rgba(0, 0, 0, 0.3);
-
-  /* Chart palette — dark mode overrides (mirrors colors.json color.chart dark values) */
-
-  /* Categorical series */
-  --color-chart-categorical-1: #3B82F6;
-  --color-chart-categorical-2: #14B8A6;
-  --color-chart-categorical-3: #F59E0B;
-  --color-chart-categorical-4: #8B5CF6;
-  --color-chart-categorical-5: #EC4899;
-
-  /* Sequential ramp */
-  --color-chart-sequential-1: #0C4A6E;
-  --color-chart-sequential-2: #0369A1;
-  --color-chart-sequential-3: #0EA5E9;
-  --color-chart-sequential-4: #7DD3FC;
-  --color-chart-sequential-5: #E0F2FE;
-
-  /* Chart structural tokens */
-  --color-chart-axis: #9CA3AF;
-  --color-chart-grid: #1F2937;
-
-  /* Chart tooltip surface */
-  --color-chart-tooltipBg: #0C101A;
-  --color-chart-tooltipBorder: #1E2D42;
-  --color-chart-tooltipText: #E8EDF5;
-  --color-chart-tooltipLabel: #6B7A8F;
-}
-
-/* Manual light theme override (if user selects light) */
-:root[data-theme="light"] {
-  --bg: #f9fafb;
-  --surface: #f3f4f6;
-  --surface-raised: #e5e7eb;
-  --border: #e5e7eb;
-  --text: #111827;
-  --muted: #4b5563;
-  --accent: #0a7668;
-  --accent-dim: #095c4f;
-  --accent-transparent: rgba(10, 118, 104, 0.1);
-  --hover: #e5e7eb;
-  --danger: #dc2626;
-  --danger-transparent: rgba(220, 38, 38, 0.1);
-  --success: #059669;
-  --success-transparent: rgba(5, 153, 103, 0.1);
-  --warning: #d97706;
-  --warning-transparent: rgba(217, 119, 6, 0.1);
-  --info: #2563eb;
-
-  /* Semantic border colors — light mode (mirrors borders.json border.color.light) */
-  --border-default: #e5e7eb;
-  --border-subtle: #f3f4f6;
-  --border-emphasis: #d1d5db;
-  --border-interactive: #1e40af;
-  --border-error: #dc2626;
-  --border-success: #059669;
-}
 
 /* ── Focus ring — keyboard-only via :focus-visible ─────────────────────────
    Applies the focusRing tokens from borders.json. Mouse/touch clicks do NOT
@@ -502,6 +236,34 @@ a:hover {
   text-decoration: underline;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  z-index: 1000;
+  top: var(--spacing-2);
+  left: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  color: var(--surface);
+  background: var(--text);
+  border-radius: var(--radius-sm);
+  transform: translateY(calc(-100% - var(--spacing-4)));
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
 .notfound-action {
   display: inline-flex;
   align-items: center;
@@ -517,7 +279,7 @@ a:hover {
 
 .notfound-action--primary {
   background-color: var(--accent);
-  color: white;
+  color: var(--accent-fg);
   border: none;
 }
 
@@ -560,3 +322,36 @@ a:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* Dashboard: two columns on desktop, single column on small screens */
+.dashboard-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
+}
+@media (max-width: 860px) {
+  .dashboard-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Disable CSS transitions while the theme changes so colours don't animate */
+.theme-changing,
+.theme-changing *,
+.theme-changing *::before,
+.theme-changing *::after {
+  transition: none !important;
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-mono);
+  line-height: var(--line-height-mono);
+}
+

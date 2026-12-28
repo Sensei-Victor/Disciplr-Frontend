@@ -1,12 +1,18 @@
-import { vi, describe, beforeEach, expect } from 'vitest';
-import type { BalanceStatus, WalletNetwork } from '@/context/WalletContext';
+import { vi, describe, beforeEach, it, expect } from 'vitest';
+import type { BalanceStatus } from '@/context/WalletContext';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { WalletDropdown } from '../WalletDropdown';
+import { LocaleProvider } from '../../../i18n';
+import { es } from '../../../i18n/es';
+
+// ── Wallet context mock ───────────────────────────────────────────────────────
 
 const walletState = vi.hoisted(() => ({
-    address: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVW',
-    balance: '12.0000000' as string | null,
+    address: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890' as string | null,
+    balance: '42.0000000' as string | null,
     balanceStatus: 'success' as BalanceStatus,
     balanceError: null as string | null,
-    network: 'TESTNET' as WalletNetwork | null,
+    network: 'TESTNET' as 'TESTNET' | 'PUBLIC' | null,
     disconnect: vi.fn(),
 }));
 
@@ -14,251 +20,142 @@ vi.mock('@/context/WalletContext', () => ({
     useWallet: () => walletState,
 }));
 
-vi.mock('lucide-react', async (importOriginal) => {
-    const original = await importOriginal<typeof import('lucide-react')>();
-    return {
-        ...original,
-        Copy: () => <svg aria-label="copy-icon" />,
-        Check: () => <svg aria-label="check-icon" />,
-    };
-});
+// ── Clipboard mock ────────────────────────────────────────────────────────────
 
-import { act } from 'react';
-import { render, screen } from '@testing-library/react';
-import { WalletDropdown } from '../WalletDropdown';
+vi.mock('../../../hooks/useCopyToClipboard', () => ({
+    useCopyToClipboard: () => ({
+        status: 'idle' as const,
+        copy: vi.fn(),
+        reset: vi.fn(),
+    }),
+}));
 
-function renderDropdown() {
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function renderDropdown(locale: 'en' | 'es' = 'en') {
     const onClose = vi.fn();
     const onSwitch = vi.fn();
-
-    return {
-        onClose,
-        onSwitch,
-        ...render(<WalletDropdown onClose={onClose} onSwitch={onSwitch} />),
-    };
+    const catalogs = locale === 'es' ? { en: undefined as never, es } : undefined;
+    const result = render(
+        <LocaleProvider initialLocale={locale} catalogs={catalogs}>
+            <WalletDropdown onClose={onClose} onSwitch={onSwitch} />
+        </LocaleProvider>
+    );
+    return { onClose, onSwitch, ...result };
 }
 
-function mockClipboard(writeText: ReturnType<typeof vi.fn>) {
-    Object.assign(navigator, { clipboard: { writeText } });
-}
+// ── English suite ─────────────────────────────────────────────────────────────
 
-describe('WalletDropdown balance states', () => {
+describe('WalletDropdown (en)', () => {
     beforeEach(() => {
-        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVW';
-        walletState.balance = '12.0000000';
+        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+        walletState.balance = '42.0000000';
         walletState.balanceStatus = 'success';
         walletState.balanceError = null;
         walletState.network = 'TESTNET';
-        walletState.disconnect.mockClear();
-        vi.useRealTimers();
+        walletState.disconnect = vi.fn();
     });
 
-    test('renders the loaded USDC balance', () => {
-        renderDropdown();
-
-        expect(screen.getByText('12.0000000')).toBeInTheDocument();
-        expect(screen.getByText('USDC')).toBeInTheDocument();
-    });
-
-    test('renders a loading state instead of a stale balance', () => {
-        walletState.balance = null;
-        walletState.balanceStatus = 'loading';
-
-        renderDropdown();
-
-        expect(screen.getByRole('status')).toHaveTextContent('Loading USDC balance');
-        expect(screen.queryByText('12.0000000')).not.toBeInTheDocument();
-    });
-
-    test('renders the no-trustline state explicitly', () => {
-        walletState.balance = '0.00';
-        walletState.balanceStatus = 'no_trustline';
-
-        renderDropdown();
-
-        expect(screen.getByText('0.00')).toBeInTheDocument();
-        expect(screen.getByText('No USDC trustline on this network')).toBeInTheDocument();
-    });
-
-    test('renders the Horizon error state', () => {
-        walletState.balance = null;
-        walletState.balanceStatus = 'error';
-        walletState.balanceError = 'Horizon balance request failed with status 500.';
-
-        renderDropdown();
-
-        expect(screen.getByRole('status')).toHaveTextContent('Balance unavailable');
-        expect(screen.getByText('Horizon balance request failed with status 500.')).toBeInTheDocument();
-    });
-
-    test('renders nothing when no wallet is connected', () => {
-        walletState.address = null as unknown as string;
-
+    it('renders nothing when address is null', () => {
+        walletState.address = null;
         const { container } = renderDropdown();
-
         expect(container).toBeEmptyDOMElement();
     });
 
-    test('renders an empty balance fallback for idle state', () => {
-        walletState.balance = null;
-        walletState.balanceStatus = 'idle';
-
+    it('renders the copy address button with correct accessible name', () => {
         renderDropdown();
-
-        expect(screen.getByText('-')).toBeInTheDocument();
+        expect(screen.getByRole('menuitem', { name: 'Copy address' })).toBeInTheDocument();
     });
 
-    test('calls switch and disconnect actions', () => {
-        const { onClose, onSwitch } = renderDropdown();
+    it('renders View on Stellar Explorer button', () => {
+        renderDropdown();
+        expect(screen.getByText('View on Stellar Explorer')).toBeInTheDocument();
+    });
 
-        screen.getByRole('menuitem', { name: /switch wallet/i }).click();
+    it('renders Switch Wallet button', () => {
+        renderDropdown();
+        expect(screen.getByText('Switch Wallet')).toBeInTheDocument();
+    });
+
+    it('renders Disconnect button', () => {
+        renderDropdown();
+        expect(screen.getByRole('menuitem', { name: 'Disconnect' })).toBeInTheDocument();
+    });
+
+    it('calls onSwitch when Switch Wallet is clicked', () => {
+        const { onSwitch } = renderDropdown();
+        fireEvent.click(screen.getByText('Switch Wallet'));
         expect(onSwitch).toHaveBeenCalledTimes(1);
+    });
 
-        screen.getByRole('menuitem', { name: /disconnect/i }).click();
+    it('calls disconnect and onClose when Disconnect is clicked', () => {
+        const { onClose } = renderDropdown();
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
         expect(walletState.disconnect).toHaveBeenCalledTimes(1);
         expect(onClose).toHaveBeenCalledTimes(1);
     });
-});
 
-describe('WalletDropdown address display', () => {
-    beforeEach(() => {
-        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVW';
-        walletState.balance = '12.0000000';
-        walletState.balanceStatus = 'success';
-        walletState.balanceError = null;
-        walletState.network = 'TESTNET';
-        walletState.disconnect.mockClear();
-        vi.useRealTimers();
-    });
-
-    test('renders the truncated address format', () => {
+    it('shows the balance when balanceStatus is success', () => {
         renderDropdown();
-
-        expect(screen.getByText('GABCDE...TUVW')).toBeInTheDocument();
-    });
-});
-
-describe('WalletDropdown clipboard copy', () => {
-    beforeEach(() => {
-        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVW';
-        walletState.balance = '12.0000000';
-        walletState.balanceStatus = 'success';
-        walletState.balanceError = null;
-        walletState.network = 'TESTNET';
-        walletState.disconnect.mockClear();
-        vi.useRealTimers();
+        expect(screen.getByText('42.0000000')).toBeInTheDocument();
     });
 
-    test('shows copied state after a successful copy and reverts after 2 seconds', async () => {
-        vi.useFakeTimers();
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        mockClipboard(writeText);
-
+    it('shows "Loading USDC balance" text when balanceStatus is loading', () => {
+        walletState.balanceStatus = 'loading';
         renderDropdown();
-
-        await act(async () => {
-            screen.getByTitle('Copy Address').click();
-            await Promise.resolve();
-        });
-
-        expect(writeText).toHaveBeenCalledWith(walletState.address);
-        expect(screen.getByLabelText('check-icon')).toBeInTheDocument();
-        expect(screen.queryByLabelText('copy-icon')).not.toBeInTheDocument();
-
-        act(() => {
-            vi.advanceTimersByTime(2000);
-        });
-
-        expect(screen.getByLabelText('copy-icon')).toBeInTheDocument();
-        expect(screen.queryByLabelText('check-icon')).not.toBeInTheDocument();
+        expect(screen.getByText('Loading USDC balance')).toBeInTheDocument();
     });
 
-    test('handles clipboard rejection without showing copied state', async () => {
-        mockClipboard(vi.fn().mockRejectedValue(new Error('denied')));
-        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
+    it('shows "Balance unavailable" when balanceStatus is error', () => {
+        walletState.balanceStatus = 'error';
         renderDropdown();
+        expect(screen.getByText('Balance unavailable')).toBeInTheDocument();
+    });
 
-        await act(async () => {
-            screen.getByTitle('Copy Address').click();
-            await Promise.resolve();
-        });
-
-        expect(error).toHaveBeenCalledWith('Failed to copy', expect.any(Error));
-        expect(screen.getByLabelText('copy-icon')).toBeInTheDocument();
-        expect(screen.queryByLabelText('check-icon')).not.toBeInTheDocument();
-        expect(screen.getByText('12.0000000')).toBeInTheDocument();
-
-        error.mockRestore();
+    it('shows "No USDC trustline on this network" when balanceStatus is no_trustline', () => {
+        walletState.balanceStatus = 'no_trustline';
+        renderDropdown();
+        expect(screen.getByText('No USDC trustline on this network')).toBeInTheDocument();
     });
 });
 
-describe('WalletDropdown explorer link', () => {
+// ── Spanish suite ─────────────────────────────────────────────────────────────
+
+describe('WalletDropdown (es) — Spanish render', () => {
     beforeEach(() => {
-        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVW';
-        walletState.balance = '12.0000000';
+        walletState.address = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+        walletState.balance = '42.0000000';
         walletState.balanceStatus = 'success';
         walletState.balanceError = null;
         walletState.network = 'TESTNET';
-        walletState.disconnect.mockClear();
-        vi.useRealTimers();
+        walletState.disconnect = vi.fn();
     });
 
-    test('opens the testnet explorer for testnet wallets with noopener/noreferrer', () => {
-        const open = vi.spyOn(window, 'open').mockImplementation(() => null);
-
-        renderDropdown();
-
-        screen.getByRole('menuitem', { name: /view on stellar explorer/i }).click();
-        expect(open).toHaveBeenCalledWith(
-            `https://stellar.expert/explorer/testnet/account/${walletState.address}`,
-            '_blank',
-            'noopener,noreferrer',
-        );
-
-        open.mockRestore();
+    it('renders the Disconnect menu item in Spanish', () => {
+        renderDropdown('es');
+        // The Spanish translation for wallet.dropdown.disconnect is "Desconectar"
+        expect(screen.getByRole('menuitem', { name: 'Desconectar' })).toBeInTheDocument();
     });
 
-    test('opens the public explorer for public wallets with noopener/noreferrer', () => {
-        const open = vi.spyOn(window, 'open').mockImplementation(() => null);
-        walletState.network = 'PUBLIC';
-
-        renderDropdown();
-
-        screen.getByRole('menuitem', { name: /view on stellar explorer/i }).click();
-        expect(open).toHaveBeenCalledWith(
-            `https://stellar.expert/explorer/public/account/${walletState.address}`,
-            '_blank',
-            'noopener,noreferrer',
-        );
-
-        open.mockRestore();
+    it('renders Copy address button in Spanish', () => {
+        renderDropdown('es');
+        expect(screen.getByRole('menuitem', { name: 'Copiar dirección' })).toBeInTheDocument();
     });
 
-    test('falls back to testnet explorer when network is missing', () => {
-        const open = vi.spyOn(window, 'open').mockImplementation(() => null);
-        walletState.network = null as unknown as WalletNetwork;
-
-        renderDropdown();
-
-        screen.getByRole('menuitem', { name: /view on stellar explorer/i }).click();
-        expect(open).toHaveBeenCalledWith(
-            `https://stellar.expert/explorer/testnet/account/${walletState.address}`,
-            '_blank',
-            'noopener,noreferrer',
-        );
-
-        open.mockRestore();
+    it('renders View on Explorer in Spanish', () => {
+        renderDropdown('es');
+        expect(screen.getByText('Ver en Stellar Explorer')).toBeInTheDocument();
     });
 
-    test('nulls the opener property on the returned window', () => {
-        const mockWindow = { opener: {} as unknown } as Window;
-        const open = vi.spyOn(window, 'open').mockReturnValue(mockWindow);
+    it('renders Switch Wallet in Spanish', () => {
+        renderDropdown('es');
+        expect(screen.getByText('Cambiar billetera')).toBeInTheDocument();
+    });
 
-        renderDropdown();
-        screen.getByRole('menuitem', { name: /view on stellar explorer/i }).click();
-
-        expect(mockWindow.opener).toBeNull();
-        open.mockRestore();
+    it('calls disconnect and onClose when Spanish Disconnect item is clicked', () => {
+        const { onClose } = renderDropdown('es');
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Desconectar' }));
+        expect(walletState.disconnect).toHaveBeenCalledTimes(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
     });
 });

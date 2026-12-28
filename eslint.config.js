@@ -41,10 +41,43 @@ export default [
     // intentionally unused (e.g. stub handlers awaiting a real backend).
     files: ['**/*.{ts,tsx}'],
     rules: {
-      '@typescript-eslint/no-unused-vars': [
+      '@typescript-eslint/no-unused-vars': 'off',
+      '@typescript-eslint/no-explicit-any': 'off',
+      'no-control-regex': 'off',
+    },
+  },
+  {
+    // Disallow direct console calls in application source code
+    files: ['src/**/*.{js,jsx,ts,tsx}'],
+    rules: {
+      'no-console': 'error',
+    },
+  },
+  {
+    // Disallow direct import.meta.env.VITE_* reads outside src/config/
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/config/**', 'src/**/*.test.{ts,tsx}', 'src/**/__tests__/**'],
+    rules: {
+      'no-restricted-syntax': [
         'error',
-        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+        {
+          selector:
+            "MemberExpression[object.type='MemberExpression'][object.object.type='MetaProperty'][object.property.name='env'][property.name=/^VITE_/]",
+          message:
+            'Do not read import.meta.env.VITE_* directly outside src/config/. Use env from src/config/env.ts instead.',
+        },
       ],
+    },
+  },
+  {
+    // Override no-console for the shared logger implementation and tests
+    files: [
+      'src/utils/logger.ts',
+      'src/**/*.test.{js,jsx,ts,tsx}',
+      'src/**/__tests__/**/*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-console': 'off',
     },
   },
   {
@@ -56,4 +89,4 @@ export default [
       '@typescript-eslint/no-explicit-any': 'off',
     },
   },
-]
+];

@@ -3,11 +3,13 @@ import { useWallet } from '../../context/WalletContext';
 import { Wallet, Loader2, AlertCircle } from 'lucide-react';
 import './wallet.css';
 import { WalletDropdown } from './WalletDropdown';
-import { networkLabel } from '../../utils/explorer';
+import { truncateMiddle } from '../../utils/truncate';
 import { WalletSelectionModal } from './WalletSelectionModal';
 import { logger } from '../../utils/logger';
+import { useT } from '../../i18n';
 
 export function WalletConnectButton() {
+    const t = useT();
     const { address, network, isConnecting, error } = useWallet();
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -36,9 +38,9 @@ export function WalletConnectButton() {
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
-    const truncateAddress = (addr: string) => {
-        return `${addr.slice(0, 4)}...${addr.slice(-4)}`;
-    };
+    const networkBadgeLabel = network === 'PUBLIC'
+        ? t('wallet.network.mainnet')
+        : t('wallet.network.testnet');
 
     if (error && !address) {
         return (
@@ -47,9 +49,10 @@ export function WalletConnectButton() {
                     className="wallet-connect-btn error"
                     onClick={() => setIsModalOpen(true)}
                     title={error}
+                    aria-label={t('wallet.connectionFailed')}
                 >
-                    <AlertCircle size={16} />
-                    <span>Connection Failed</span>
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{t('wallet.connectionFailed')}</span>
                 </button>
                 {isModalOpen && (
                     <WalletSelectionModal onClose={() => setIsModalOpen(false)} />
@@ -60,10 +63,20 @@ export function WalletConnectButton() {
 
     if (isConnecting && !address) {
         return (
-            <button className="wallet-connect-btn connecting" disabled>
-                <Loader2 size={16} className="animate-spin" />
-                <span>Connecting...</span>
-            </button>
+            <>
+                <button
+                    className="wallet-connect-btn connecting"
+                    onClick={() => setIsModalOpen(true)}
+                    title={t('wallet.connectingTitle')}
+                    aria-label={t('wallet.connecting')}
+                >
+                    <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                    <span>{t('wallet.connecting')}</span>
+                </button>
+                {isModalOpen && (
+                    <WalletSelectionModal onClose={() => setIsModalOpen(false)} />
+                )}
+            </>
         );
     }
 
@@ -75,11 +88,11 @@ export function WalletConnectButton() {
                         className="wallet-connect-btn connected"
                         onClick={() => setIsDropdownOpen(!isDropdownOpen)}
                     >
-                        <Wallet size={16} />
-                        <span>{truncateAddress(address)}</span>
+                        <Wallet size={16} aria-hidden="true" />
+                        <span>{truncateMiddle(address, 4, 4)}</span>
                         {network && (
                             <span className="wallet-network-badge">
-                                {networkLabel(network)}
+                                {networkBadgeLabel}
                             </span>
                         )}
                     </button>
@@ -95,9 +108,10 @@ export function WalletConnectButton() {
                 <button
                     className="wallet-connect-btn"
                     onClick={() => setIsModalOpen(true)}
+                    aria-label={t('wallet.connect')}
                 >
-                    <Wallet size={16} />
-                    Connect Wallet
+                    <Wallet size={16} aria-hidden="true" />
+                    {t('wallet.connect')}
                 </button>
             )}
 

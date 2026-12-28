@@ -5,13 +5,15 @@ import { Modal } from '../Modal';
 import { recordWalletTelemetry } from '../../utils/walletTelemetry';
 import freighterLogo from './freighter-logo.svg';
 import './wallet.css';
+import { useT } from '../../i18n';
 
 interface WalletSelectionModalProps {
     onClose: () => void;
 }
 
 export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
-    const { connect, isConnecting, error, address } = useWallet();
+    const t = useT();
+    const { connect, cancelConnect, connectDemo, isConnecting, error, address } = useWallet();
     const isConnected = address !== null;
 
     const isMounted = useRef(true);
@@ -25,11 +27,7 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
     }, []);
 
     const handleConnect = async () => {
-        // Bounded interaction: ignore clicks while a connect attempt is
-        // pending so double-clicks never stack Freighter prompts. The
-        // WalletContext additionally single-flights connect() itself, so this
-        // guard and the context guard together cap concurrent prompts at one.
-        if (connectPending.current || isConnecting) {
+        if (connectPending.current) {
             recordWalletTelemetry({
                 event: 'wallet.connect.ignored',
                 ts: Date.now(),
@@ -38,12 +36,15 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
             });
             return;
         }
+
         connectPending.current = true;
         try {
             const connected = await connect();
-            if (isMounted.current && connected) {
+            if (isMounted.current && Boolean(connected)) {
                 onClose();
             }
+        } catch {
+            return;
         } finally {
             if (isMounted.current) {
                 connectPending.current = false;
@@ -51,17 +52,24 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
         }
     };
 
+    const handleClose = () => {
+        if (isConnecting) {
+            cancelConnect();
+        }
+        onClose();
+    };
+
     return (
         <Modal
             isOpen={true}
-            onClose={onClose}
+            onClose={handleClose}
             overlayClassName="wallet-modal-overlay"
             contentClassName="wallet-modal-content"
             ariaLabelledBy="wallet-modal-title"
         >
             <div className="wallet-modal-header">
-                <h2 id="wallet-modal-title" className="wallet-modal-title">Connect Wallet</h2>
-                <button className="wallet-close-btn" onClick={onClose}>
+                <h2 id="wallet-modal-title" className="wallet-modal-title">{t('wallet.modal.title')}</h2>
+                <button className="wallet-close-btn" onClick={handleClose} aria-label={t('common.closeModal')}>
                     <X size={20} />
                 </button>
             </div>
@@ -76,7 +84,7 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
                 <button
                     className="wallet-option"
                     onClick={handleConnect}
-                    disabled={isConnecting}
+                    aria-busy={connectPending.current || isConnecting}
                 >
                     <div className="wallet-option-info">
                         <div className="wallet-icon">
@@ -85,16 +93,16 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
                         <span className="wallet-name">Freighter</span>
                     </div>
                     <span className="wallet-status">
-                        {isConnecting ? <div className="loader" /> : isConnected ? 'Connected' : 'Available'}
+                        {isConnecting ? <div className="loader" /> : isConnected ? t('wallet.freighter.connected') : t('wallet.freighter.available')}
                     </span>
                 </button>
 
                 {/* Albedo support is not yet implemented */}
                 <button
-                    className="wallet-option"
+                    className="wallet-option wallet-option-disabled"
                     disabled
                     aria-disabled="true"
-                    title="Albedo support is coming soon"
+                    title={t('wallet.albedo.title')}
                 >
                     <div className="wallet-option-info">
                         <div className="wallet-icon">
@@ -102,19 +110,32 @@ export function WalletSelectionModal({ onClose }: WalletSelectionModalProps) {
                         </div>
                         <span className="wallet-name">Albedo</span>
                     </div>
-                    <span className="wallet-coming-soon">Coming soon</span>
+                    <span className="wallet-status wallet-coming-soon">{t('wallet.albedo.comingSoon')}</span>
+                </button>
+                <button
+                    className="wallet-option"
+                    onClick={() => { connectDemo(); onClose(); }}
+                    title={t('wallet.demo.title')}
+                >
+                    <div className="wallet-option-info">
+                        <div className="wallet-icon">
+                            <ShieldCheck size={20} color="var(--accent)" />
+                        </div>
+                        <span className="wallet-name">{t('wallet.demo.name')}</span>
+                    </div>
+                    <span className="wallet-status">{t('wallet.demo.subtitle')}</span>
                 </button>
             </div>
 
             <div className="wallet-help-section">
-                <span className="wallet-help-text">New to Web3?</span>
+                <span className="wallet-help-text">{t('wallet.help.newToWeb3')}</span>
                 <a
                     href="https://stellar.org/learn/wallets-to-store-send-and-receive-lumens"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="wallet-help-link"
                 >
-                    What is a wallet? <ExternalLink size={12} style={{ display: 'inline', marginLeft: '4px' }} />
+                    {t('wallet.help.whatIsWallet')} <ExternalLink size={12} style={{ display: 'inline', marginLeft: '4px' }} />
                 </a>
             </div>
         </Modal>

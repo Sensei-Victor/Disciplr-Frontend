@@ -1,19 +1,28 @@
+import { useEffect, useRef } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { useWallet } from '../../context/WalletContext';
 import { Skeleton } from '../Skeleton';
 import './wallet-balance-chip.css';
+import { useT } from '../../i18n';
 
-/**
- * WalletBalanceChip — compact header chip showing live USDC balance.
- *
- * Behaviour per balanceStatus:
- * - idle / disconnected → renders nothing
- * - loading              → Skeleton shimmer
- * - success              → balance amount + "USDC"
- * - no_trustline         → "0.00 USDC" (dimmed)
- * - error                → "! USDC"     (danger color)
- */
+
 export function WalletBalanceChip() {
+    const t = useT();
     const { address, balance, balanceStatus } = useWallet();
+    const lastBalanceRef = useRef<{ address: string; balance: string } | null>(null);
+
+    useEffect(() => {
+        if (address && balance && balanceStatus !== 'error') {
+            lastBalanceRef.current = { address, balance };
+        }
+    }, [address, balance, balanceStatus]);
+
+    const previousBalance =
+        balance && address
+            ? balance
+            : lastBalanceRef.current?.address === address
+              ? lastBalanceRef.current.balance
+              : null;
 
     if (!address || balanceStatus === 'idle') return null;
 
@@ -23,7 +32,7 @@ export function WalletBalanceChip() {
                 className="wallet-balance-chip"
                 data-testid="wallet-balance-chip"
                 role="status"
-                aria-label="Loading balance"
+                aria-label={t('wallet.balance.loading')}
             >
                 <Skeleton className="wallet-balance-skeleton" />
             </div>
@@ -31,15 +40,32 @@ export function WalletBalanceChip() {
     }
 
     if (balanceStatus === 'error') {
+        if (previousBalance) {
+            return (
+                <div
+                    className="wallet-balance-chip wallet-balance-chip--error wallet-balance-chip--stale"
+                    data-testid="wallet-balance-chip"
+                    role="status"
+                    title={t('wallet.balance.staleTitle')}
+                >
+                    <AlertTriangle className="wallet-balance-warning-icon" size={14} aria-hidden="true" />
+                    <span className="wallet-balance-value">{previousBalance}</span>
+                    <span className="wallet-balance-currency">USDC</span>
+                    <span className="visually-hidden">{t('wallet.balance.staleHint')}</span>
+                </div>
+            );
+        }
+
         return (
             <div
                 className="wallet-balance-chip wallet-balance-chip--error"
                 data-testid="wallet-balance-chip"
                 role="status"
-                aria-label="Balance unavailable"
+                aria-label={t('wallet.balance.unavailable')}
+                title={t('wallet.balance.unavailable')}
             >
-                <span className="wallet-balance-value">!</span>
-                <span className="wallet-balance-currency">USDC</span>
+                <AlertTriangle className="wallet-balance-warning-icon" size={14} aria-hidden="true" />
+                <span className="wallet-balance-value">{t('wallet.balance.unavailable')}</span>
             </div>
         );
     }
@@ -49,7 +75,7 @@ export function WalletBalanceChip() {
             <div
                 className="wallet-balance-chip wallet-balance-chip--no-trustline"
                 data-testid="wallet-balance-chip"
-                title="No USDC trustline on this network"
+                title={t('wallet.balance.noTrustlineTitle')}
             >
                 <span className="wallet-balance-value">0.00</span>
                 <span className="wallet-balance-currency">USDC</span>

@@ -206,7 +206,6 @@ const initialNotifications = getNotifications()
 function resetStore() {
   useNotification.setState({
     notification: initialNotifications,
-    unreadCount: initialNotifications.filter((n) => !n.isRead).length,
   })
 }
 
@@ -215,8 +214,49 @@ beforeEach(() => {
 })
 ```
 
+> **Note:** `unreadCount` is not a stored state field — it is a computed selector
+> (`useUnreadCount`) derived from `notification.filter(n => !n.isRead).length`.
+> Do not include it in `setState` calls.
+
 If you mock a Zustand hook, clear the mock and provide a fresh return value in
 `beforeEach`, as shown in `src/pages/__tests__/PendingValidations.test.tsx`.
+
+## Playwright E2E Projects
+
+The Playwright config runs three browser projects against the built preview app:
+
+| Project | Specs | Command |
+| --- | --- | --- |
+| `chromium` | All specs under `e2e/` (including the a11y sweep and verifier batch) | `pnpm run test:e2e -- --project=chromium` |
+| `firefox` | `e2e/journeys.spec.ts`, `e2e/theme.spec.ts`, `e2e/notifications.spec.ts` | `pnpm run test:e2e -- --project=firefox` |
+| `webkit` | `e2e/journeys.spec.ts`, `e2e/theme.spec.ts`, `e2e/notifications.spec.ts` | `pnpm run test:e2e -- --project=webkit` |
+
+Run every project with `pnpm run test:e2e`, or target one engine with
+`--project=<name>`. The a11y sweep stays Chromium-only to keep CI runtime
+bounded. The `e2e` CI job installs all three browsers with
+`pnpm exec playwright install --with-deps chromium firefox webkit` and caches
+`~/.cache/ms-playwright` under a browser-set key.
+
+Local first-time setup:
+
+```bash
+pnpm exec playwright install chromium firefox webkit
+```
+
+Traces are retained on failure for every project (`trace: 'retain-on-failure'`)
+and uploaded from `test-results/` by the CI e2e job. If a test has a real
+engine-specific limitation, skip it narrowly with
+`test.skip(browserName === 'webkit', 'reason')` and a comment, instead of
+removing the whole project or spec from a browser.
+
+### Visual baseline workflow
+
+The visual workflow container is coupled to the resolved `@playwright/test`
+version in `pnpm-lock.yaml`. Keep the `mcr.microsoft.com/playwright:v<version>-jammy`
+image tag in `.github/workflows/visual.yml` synchronized. The
+`scripts/__tests__/playwrightImage.test.ts` unit test detects drift.
+
+Run the workflow manually with `update=true` to regenerate visual baselines.
 
 ## Design-System Jest Patterns
 

@@ -4,13 +4,21 @@ import FocusTrap from 'focus-trap-react';
 import NavLink from './NavLink';
 import { WalletConnectButton } from './Wallet/WalletConnectButton';
 import { toCloseHandler, toDrawerOpen } from '../utils/drawerState';
+import { useOptionalWallet } from '../context/WalletContext';
+import { Badge } from './Badge';
+import { useT } from '../i18n';
 
 interface MobileDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  pendingValidationCount: number;
 }
 
-export default function MobileDrawer({ isOpen, onClose }: MobileDrawerProps) {
+export default function MobileDrawer({ isOpen, onClose, pendingValidationCount }: MobileDrawerProps) {
+  const t = useT();
+  const wallet = useOptionalWallet();
+  const isDemo = wallet?.isDemo ?? false;
+  const resetDemo = wallet?.resetDemo ?? (() => {});
   const drawerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -120,8 +128,22 @@ export default function MobileDrawer({ isOpen, onClose }: MobileDrawerProps) {
           <NavLink to="/vaults" className="mobile-drawer-link" onClick={handleClose}>
             Vaults
           </NavLink>
-          <NavLink to="/verifier" className="mobile-drawer-link" onClick={handleClose}>
-            Verifier
+          <NavLink
+            to="/verifier"
+            className="mobile-drawer-link verifier-nav-link"
+            onClick={handleClose}
+            ariaLabel={pendingValidationCount > 0
+              ? `${t('nav.verifier')}, ${pendingValidationCount} pending validations`
+              : undefined}
+          >
+            {t('nav.verifier')}
+            {pendingValidationCount > 0 && (
+              <span aria-hidden="true">
+                <Badge tone="info" size="sm">
+                  {pendingValidationCount > 99 ? '99+' : pendingValidationCount}
+                </Badge>
+              </span>
+            )}
           </NavLink>
           <NavLink to="/analytics" className="mobile-drawer-link" onClick={handleClose}>
             Analytics
@@ -129,6 +151,33 @@ export default function MobileDrawer({ isOpen, onClose }: MobileDrawerProps) {
           <NavLink to="/vaults/create" className="mobile-drawer-link" onClick={handleClose}>
             Create Vault
           </NavLink>
+          <NavLink to="/settings/privacy" className="mobile-drawer-link" onClick={handleClose}>
+            Privacy & Data
+          </NavLink>
+          <NavLink to="/settings/webhooks" className="mobile-drawer-link" onClick={handleClose}>
+            Webhooks
+          </NavLink>
+          {isDemo && (
+            <button
+              type="button"
+              className="mobile-drawer-link"
+              onClick={() => {
+                resetDemo();
+                handleClose();
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                textAlign: "left",
+                cursor: "pointer",
+                color: "var(--accent)",
+                width: "100%",
+                font: "inherit",
+              }}
+            >
+              Reset demo
+            </button>
+          )}
           <WalletConnectButton />
         </nav>
       </div>

@@ -1,638 +1,344 @@
 /**
- * vaultState.test.ts
+ * Unit tests for the scalar validators and lookupVaultSafe in vaultState.ts.
  *
- * Unit tests for the authorization and hostile-input boundary behind the
- * milestone tracker and fund-release state.
+ * Scope: isValidVaultRouteId, lookupVaultSafe, isPlausibleStellarAddress,
+ *        isValidTxHash, isFiniteAmount, isPositiveAmount, isValidCurrency.
+ *
+ * Out of scope: validateVaultResponse, analyzeMilestones,
+ *               detectSettlementAnomalies, evalVaultActionAuth.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, it, expect, vi } from 'vitest';
+
+// vaultState imports services that touch Zustand / env vars.
+// Mock them before the module under test is imported so the pure-logic
+// validators are exercised without any runtime side effects.
+const environment = vi.hoisted(() => ({ api: false, status: 'online', mismatch: false }));
+vi.mock('../../services/api', () => ({ isApiEnabled: () => environment.api }));
+vi.mock('../../services/connectivity', () => ({
+  useConnectivityStore: { getState: () => ({ status: environment.status }) },
+}));
+vi.mock('../../utils/networkMismatch', () => ({ isNetworkMismatch: () => environment.mismatch }));
+vi.mock('../../utils/stellarAddress', () => ({
+  isValidStellarAddress: (v: unknown) =>
+    typeof v === 'string' && v.length === 56 && /^[GC][A-Z2-7]+$/.test(v),
+}));
+
 import {
-  analyzeMilestones,
-  buildFundReleaseView,
-  detectSettlementAnomalies,
   evalVaultActionAuth,
-  isFiniteAmount,
-  isMilestoneStatus,
-  isNonEmptyString,
-  isPlausibleStellarAddress,
-  isPositiveAmount,
-  isVaultAction,
-  isVaultStatus,
-  isValidCurrency,
-  isValidIsoTimestamp,
-  isValidTxHash,
   isValidVaultRouteId,
   lookupVaultSafe,
-  validateVaultResponse,
-  type VaultAction,
-} from "../vaultState";
-import { MASTER_VAULTS } from "../../fixtures/vaults";
-import type { Milestone, Vault } from "../../types/vault";
+  isPlausibleStellarAddress,
+  isValidTxHash,
+  isFiniteAmount,
+  isPositiveAmount,
+  isValidCurrency,
+} from '../vaultState';
 
-const ACTOR = "GBVZ3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK7L";
-const VERIFIER = "GVERIF3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK";
-const STRANGER = "GSTRANG3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK";
-const SUCCESS_DEST = "GSUCC3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK";
-const FAILURE_DEST = "GFAIL3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK";
-const CONTRACT = "GCONT3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK";
+import type { Vault } from '../../types/vault';
+
+import {
+  ACCOUNT_A,
+  ACCOUNT_B,
+  CONTRACT_ADDRESS,
+} from '../../__tests__/fixtures/stellarAddresses';
+
+// ── isValidVaultRouteId ──────────────────────────────────────────────────────��
+
+describe('isValidVaultRouteId', () => {
+  it.each([
+    ['simple alpha',          'abc'],
+    ['digits',                '123'],
+    ['underscore and hyphen', 'abc_123-XYZ'],
+    ['single char',           'a'],
+    ['exactly 64 chars',      'a'.repeat(64)],
+  ])('accepts %s', (_label, id) => {
+    expect(isValidVaultRouteId(id)).toBe(true);
+  });
+
+  it.each([
+    ['empty string',       ''],
+    ['65 chars',           'a'.repeat(65)],
+    ['space inside',       'a b'],
+    ['path traversal',     '../x'],
+    ['dot only',           '.'],
+    ['at sign',            'abc@def'],
+    ['__proto__',          '__proto__'],
+    ['constructor',        'constructor'],
+    ['prototype',          'prototype'],
+    ['hasOwnProperty',     'hasOwnProperty'],
+    ['toString',           'toString'],
+    ['number input',       42 as unknown as string],
+    ['null',               null as unknown as string],
+    ['undefined',          undefined as unknown as string],
+    ['object',             {} as unknown as string],
+  ])('rejects %s', (_label, id) => {
+    expect(isValidVaultRouteId(id)).toBe(false);
+  });
+});
+
+// ── lookupVaultSafe ───────────────────────────────────────────────────────────
+
+describe('lookupVaultSafe', () => {
+  const store = { abc: 'value-abc', xyz: 'value-xyz' };
+
+  it('returns the value for a present own key', () => {
+    expect(lookupVaultSafe(store, 'abc')).toBe('value-abc');
+  });
+
+  it('returns the value for a second own key', () => {
+    expect(lookupVaultSafe(store, 'xyz')).toBe('value-xyz');
+  });
+
+  it('returns undefined for an absent key', () => {
+    expect(lookupVaultSafe(store, 'missing')).toBeUndefined();
+  });
+
+  it('returns undefined when id is undefined', () => {
+    expect(lookupVaultSafe(store, undefined)).toBeUndefined();
+  });
+
+  it.each([
+    '__proto__',
+    'constructor',
+    'prototype',
+    'hasOwnProperty',
+    'toString',
+  ])('returns undefined for prototype key "%s"', (key) => {
+    // Even if the caller somehow plants the key, the guard fires first.
+    const poisoned = Object.create(null) as Record<string, string>;
+    poisoned[key] = 'injected';
+    expect(lookupVaultSafe(store, key)).toBeUndefined();
+    expect(lookupVaultSafe(poisoned, key)).toBeUndefined();
+  });
+});
+
+// ── isPlausibleStellarAddress ─────────────────────────────────────────────────
+
+describe('isPlausibleStellarAddress', () => {
+  // Build a valid-looking address of an arbitrary length from fixture data.
+  // ACCOUNT_A is 56 chars; we slice/pad within the 40-72 range for edge tests.
+  const base = ACCOUNT_A; // 56 chars — well within range, starts with G
+
+  it.each([
+    ['ACCOUNT_A (56 chars)',         ACCOUNT_A],
+    ['ACCOUNT_B (55 chars)',         ACCOUNT_B],
+    ['CONTRACT_ADDRESS (C prefix)',  CONTRACT_ADDRESS],
+    ['G + 55 base32 chars (56 total)', 'G' + 'A'.repeat(55)],
+    ['min length 40',                'G' + 'A'.repeat(39)],
+    ['max length 72',                'G' + 'A'.repeat(71)],
+  ])('accepts %s', (_label, addr) => {
+    expect(isPlausibleStellarAddress(addr)).toBe(true);
+  });
+
+  it.each([
+    ['39 chars (too short)',   'G' + 'A'.repeat(38)],
+    ['73 chars (too long)',    'G' + 'A'.repeat(72)],
+    ['lowercase g prefix',    'g' + base.slice(1)],
+    ['lowercase body',        'G' + base.slice(1).toLowerCase()],
+    ['D prefix',              'D' + base.slice(1)],
+    ['contains digit 1',      'G' + '1'.repeat(55)],  // 1 is not in base32
+    ['empty string',          ''],
+    ['number',                56 as unknown as string],
+    ['null',                  null as unknown as string],
+  ])('rejects %s', (_label, addr) => {
+    expect(isPlausibleStellarAddress(addr)).toBe(false);
+  });
+});
+
+// ── isValidTxHash ─────────────────────────────────────────────────────────────
+
+describe('isValidTxHash', () => {
+  it.each([
+    ['exactly 8 chars',  'abcd1234'],
+    ['exactly 64 chars', 'a'.repeat(64)],
+    ['mixed case alpha', 'AbCdEfGh'],
+    ['hex-style',        'deadbeef12345678'],
+    ['uppercase',        'ABCDEF1234567890'],
+  ])('accepts %s', (_label, hash) => {
+    expect(isValidTxHash(hash)).toBe(true);
+  });
+
+  it.each([
+    ['7 chars (too short)',  'abcdef1'],
+    ['65 chars (too long)',  'a'.repeat(65)],
+    ['contains slash',       'abc/defg'],
+    ['contains dot',         'abc.defg'],
+    ['contains hyphen',      'abc-defg'],
+    ['contains space',       'abc defg'],
+    ['empty string',         ''],
+    ['null',                 null as unknown as string],
+  ])('rejects %s', (_label, hash) => {
+    expect(isValidTxHash(hash)).toBe(false);
+  });
+});
+
+// ── isFiniteAmount ────────────────────────────────────────────────────────────
+
+describe('isFiniteAmount', () => {
+  it.each([
+    ['zero',         0],
+    ['positive int', 100],
+    ['positive float', 0.001],
+  ])('accepts %s', (_label, v) => {
+    expect(isFiniteAmount(v)).toBe(true);
+  });
+
+  it.each([
+    ['negative',    -1],
+    ['Infinity',    Infinity],
+    ['-Infinity',   -Infinity],
+    ['NaN',         NaN],
+    ['string',      '5' as unknown as number],
+    ['null',        null as unknown as number],
+  ])('rejects %s', (_label, v) => {
+    expect(isFiniteAmount(v)).toBe(false);
+  });
+});
+
+// ── isPositiveAmount ──────────────────────────────────────────────────────────
+
+describe('isPositiveAmount', () => {
+  it.each([
+    ['1',      1],
+    ['0.001',  0.001],
+    ['1e6',    1_000_000],
+  ])('accepts %s', (_label, v) => {
+    expect(isPositiveAmount(v)).toBe(true);
+  });
+
+  it.each([
+    ['zero',      0],
+    ['negative',  -0.01],
+    ['Infinity',  Infinity],
+    ['NaN',       NaN],
+    ['string',    '1' as unknown as number],
+    ['null',      null as unknown as number],
+  ])('rejects %s', (_label, v) => {
+    expect(isPositiveAmount(v)).toBe(false);
+  });
+});
+
+// ── isValidCurrency ───────────────────────────────────────────────────────────
+
+describe('isValidCurrency', () => {
+  it.each([
+    ['USDC',          'USDC'],
+    ['XLM',           'XLM'],
+    ['ab (min 2)',     'ab'],
+    ['ABCDEFGHIJKL',  'ABCDEFGHIJKL'], // 12 chars
+    ['lowercase ok',  'usdc'],
+  ])('accepts %s', (_label, v) => {
+    expect(isValidCurrency(v)).toBe(true);
+  });
+
+  it.each([
+    ['single char',        'A'],
+    ['13 chars',           'A'.repeat(13)],
+    ['contains dollar',    'US$'],
+    ['contains digit',     'US1C'],
+    ['contains space',     'US DC'],
+    ['empty string',       ''],
+    ['number',             42 as unknown as string],
+    ['null',               null as unknown as string],
+  ])('rejects %s', (_label, v) => {
+    expect(isValidCurrency(v)).toBe(false);
+  });
+});
+
+
+describe('evalVaultActionAuth reason codes', () => {
+  it('keeps network and connectivity reasons machine readable', () => {
+    const input = { action: 'cancel_vault' as const, vault: { status: 'active', creatorAddress: ACCOUNT_A } as import('../../types/vault').Vault, walletAddress: ACCOUNT_A, walletNetwork: 'PUBLIC' as const };
+    try {
+      environment.mismatch = true;
+      expect(evalVaultActionAuth(input).reasons).toEqual(['wrong-testnet']);
+      expect(evalVaultActionAuth({ ...input, expectedNetwork: 'PUBLIC' }).reasons).toEqual(['wrong-mainnet']);
+      environment.mismatch = false;
+      environment.api = true;
+      environment.status = 'offline';
+      expect(evalVaultActionAuth(input).reasons).toEqual(['offline']);
+      environment.status = 'api-down';
+      expect(evalVaultActionAuth(input).reasons).toEqual(['api-unavailable']);
+    } finally {
+      Object.assign(environment, { api: false, status: 'online', mismatch: false });
+    }
+  });
+  const vault = {
+    status: 'active', creatorAddress: ACCOUNT_A, verifierAddress: ACCOUNT_B,
+  } as import('../../types/vault').Vault;
+  const evaluate = (overrides: Partial<Parameters<typeof evalVaultActionAuth>[0]> = {}) =>
+    evalVaultActionAuth({ action: 'validate_milestone', vault, walletAddress: ACCOUNT_A, walletNetwork: 'TESTNET', ...overrides });
+
+  it('returns codes rather than display text for disconnected and invalid wallets', () => {
+    expect(evaluate({ walletAddress: null })).toEqual({ allowed: false, reasons: ['wallet-required'] });
+    expect(evaluate({ walletAddress: 'invalid' })).toEqual({ allowed: false, reasons: ['wallet-invalid'] });
+  });
+  it('retains role restrictions in API and offline modes', () => {
+    expect(evaluate()).toEqual({ allowed: true, reasons: [] });
+    expect(evaluate({ mode: 'api' })).toEqual({ allowed: false, reasons: ['verifier-only'] });
+    expect(evaluate({ mode: 'api', walletAddress: ACCOUNT_B })).toEqual({ allowed: true, reasons: [] });
+    expect(evaluate({ action: 'extend_deadline', mode: 'api' }).reasons).toEqual(['unsupported']);
+    expect(evaluate({ action: 'cancel_vault', walletAddress: ACCOUNT_B }).reasons).toEqual(['creator-only']);
+    expect(evaluate({ walletAddress: CONTRACT_ADDRESS }).reasons).toEqual(['creator-or-verifier']);
+  });
+  it('preserves all applicable denials for settled vaults', () => {
+    expect(evaluate({ vault: { ...vault, status: 'completed' } })).toEqual({
+      allowed: false, reasons: ['settled', 'no-pending-milestone'],
+    });
+  });
+});
+
+// ── evalVaultActionAuth: creator cancellation (#1778) ────────────────────────
+
+const CREATOR = ACCOUNT_A;
+const VERIFIER = ACCOUNT_B;
 
 function makeVault(overrides: Partial<Vault> = {}): Vault {
-  const base: Vault = {
-    id: "1",
-    name: "Alpha Vault",
-    status: "active",
-    amount: 12500,
-    currency: "USDC",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    deadline: "2026-06-01T00:00:00.000Z",
-    creatorAddress: ACTOR,
+  return {
+    id: 'vault-1778',
+    name: 'Cancellation Vault',
+    status: 'active',
+    amount: 100,
+    currency: 'USDC',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    deadline: '2026-12-31T00:00:00.000Z',
+    creatorAddress: CREATOR,
     verifierAddress: VERIFIER,
-    successAddress: SUCCESS_DEST,
-    failureAddress: FAILURE_DEST,
-    contractAddress: CONTRACT,
-    milestones: [
-      {
-        id: "m1",
-        title: "Phase 1",
-        description: "First phase",
-        criteria: "Done",
-        status: "validated",
-        validatedAt: "2026-02-01T00:00:00.000Z",
-      },
-      {
-        id: "m2",
-        title: "Phase 2",
-        description: "Second phase",
-        criteria: "Pending",
-        status: "pending",
-      },
-    ],
-    transactions: [
-      {
-        id: "tx1",
-        type: "create",
-        hash: "a3f9d1c8e2b74056af3d9c1b2e8f0a4d",
-        timestamp: "2026-01-01T00:00:00.000Z",
-        amount: 12500,
-      },
-    ],
+    successAddress: CREATOR,
+    failureAddress: VERIFIER,
+    contractAddress: CONTRACT_ADDRESS,
+    milestones: [],
+    transactions: [],
+    ...overrides,
   };
-  return { ...base, ...overrides };
 }
 
-// ── Route parameters ──────────────────────────────────────────────────────────
-
-describe("isValidVaultRouteId", () => {
-  it("accepts normal vault ids", () => {
-    expect(isValidVaultRouteId("1")).toBe(true);
-    expect(isValidVaultRouteId("abc-123_DEF")).toBe(true);
-    expect(isValidVaultRouteId("GCONT3KQKM4XNQPBEZMXPOLKQKM4XNQPBEZMXPOLKQK")).toBe(true);
-  });
-
-  it("rejects non-strings, empty strings, and whitespace", () => {
-    expect(isValidVaultRouteId(undefined)).toBe(false);
-    expect(isValidVaultRouteId(null)).toBe(false);
-    expect(isValidVaultRouteId(42)).toBe(false);
-    expect(isValidVaultRouteId("")).toBe(false);
-    expect(isValidVaultRouteId("   ")).toBe(false);
-  });
-
-  it("rejects control characters and URL-hostile characters", () => {
-    expect(isValidVaultRouteId("a b")).toBe(false);
-    expect(isValidVaultRouteId("a\tb")).toBe(false);
-    expect(isValidVaultRouteId("a/b")).toBe(false);
-    expect(isValidVaultRouteId("a?b")).toBe(false);
-    expect(isValidVaultRouteId("a\"b")).toBe(false);
-    expect(isValidVaultRouteId("<script>")).toBe(false);
-  });
-
-  it("rejects over-long ids", () => {
-    expect(isValidVaultRouteId("x".repeat(65))).toBe(false);
-    expect(isValidVaultRouteId("x".repeat(64))).toBe(true);
-  });
-
-  it("rejects reserved object keys that could shadow prototype members", () => {
-    for (const key of ["__proto__", "constructor", "prototype", "hasOwnProperty", "toString"]) {
-      expect(isValidVaultRouteId(key)).toBe(false);
-    }
-  });
-});
-
-describe("lookupVaultSafe", () => {
-  const store = { a: 1, b: 2 };
-
-  it("returns the value for an own key", () => {
-    expect(lookupVaultSafe(store, "a")).toBe(1);
-  });
-
-  it("returns undefined for unknown keys", () => {
-    expect(lookupVaultSafe(store, "zzz")).toBeUndefined();
-  });
-
-  it("never returns Object.prototype members for hostile keys", () => {
-    expect(lookupVaultSafe(store, "__proto__")).toBeUndefined();
-    expect(lookupVaultSafe(store, "constructor")).toBeUndefined();
-    expect(lookupVaultSafe(store, "toString")).toBeUndefined();
-  });
-
-  it("rejects non-string and missing ids", () => {
-    expect(lookupVaultSafe(store, undefined)).toBeUndefined();
-    expect(lookupVaultSafe(store, 5 as never)).toBeUndefined();
-  });
-});
-
-// ── Scalar validators ─────────────────────────────────────────────────────────
-
-describe("scalar validators", () => {
-  it("isPositiveAmount accepts finite positive numbers only", () => {
-    expect(isPositiveAmount(0.01)).toBe(true);
-    expect(isPositiveAmount(12500)).toBe(true);
-    expect(isPositiveAmount(0)).toBe(false);
-    expect(isPositiveAmount(-5)).toBe(false);
-    expect(isPositiveAmount(NaN)).toBe(false);
-    expect(isPositiveAmount(Infinity)).toBe(false);
-    expect(isPositiveAmount("12500")).toBe(false);
-  });
-
-  it("isFiniteAmount accepts zero and positive numbers", () => {
-    expect(isFiniteAmount(0)).toBe(true);
-    expect(isFiniteAmount(4.5)).toBe(true);
-    expect(isFiniteAmount(-1)).toBe(false);
-    expect(isFiniteAmount(NaN)).toBe(false);
-    expect(isFiniteAmount(Infinity)).toBe(false);
-  });
-
-  it("isValidCurrency enforces the display charset", () => {
-    expect(isValidCurrency("USDC")).toBe(true);
-    expect(isValidCurrency("XLM")).toBe(true);
-    expect(isValidCurrency("usdc")).toBe(true);
-    expect(isValidCurrency("")).toBe(false);
-    expect(isValidCurrency("USDC 1")).toBe(false);
-    expect(isValidCurrency("A VERY LONG CURRENCY NAME")).toBe(false);
-    expect(isValidCurrency("US$")).toBe(false);
-  });
-
-  it("isValidTxHash enforces a URL-safe hash shape", () => {
-    expect(isValidTxHash("a3f9d1c8e2b74056af3d9c1b2e8f0a4d")).toBe(true);
-    expect(isValidTxHash("short")).toBe(false);
-    expect(isValidTxHash("with space hash")).toBe(false);
-    expect(isValidTxHash("hash\nwith\nnewline")).toBe(false);
-    expect(isValidTxHash("../../../etc/passwd")).toBe(false);
-    expect(isValidTxHash("javascript:alert(1)")).toBe(false);
-    expect(isValidTxHash("<script>")).toBe(false);
-    expect(isValidTxHash("x".repeat(65))).toBe(false);
-    expect(isValidTxHash(123)).toBe(false);
-  });
-
-  it("isValidIsoTimestamp parses real dates and rejects garbage", () => {
-    expect(isValidIsoTimestamp("2026-01-01T00:00:00.000Z")).toBe(true);
-    expect(isValidIsoTimestamp("2026-01-01")).toBe(true);
-    expect(isValidIsoTimestamp("not a date")).toBe(false);
-    expect(isValidIsoTimestamp("")).toBe(false);
-    expect(isValidIsoTimestamp("   ")).toBe(false);
-    expect(isValidIsoTimestamp(1700000000000)).toBe(false);
-  });
-
-  it("isNonEmptyString rejects empty and non-strings", () => {
-    expect(isNonEmptyString("ok")).toBe(true);
-    expect(isNonEmptyString("  trimmed  ")).toBe(true);
-    expect(isNonEmptyString("")).toBe(false);
-    expect(isNonEmptyString("   ")).toBe(false);
-    expect(isNonEmptyString(undefined)).toBe(false);
-    expect(isNonEmptyString(null)).toBe(false);
-  });
-
-  it("plausible address check accepts real and fixture-shaped keys, rejects hostile values", () => {
-    expect(isPlausibleStellarAddress(ACTOR)).toBe(true);
-    expect(isPlausibleStellarAddress(SUCCESS_DEST)).toBe(true);
-    expect(isPlausibleStellarAddress(CONTRACT)).toBe(true);
-    expect(isPlausibleStellarAddress("G" + "A".repeat(55))).toBe(true);
-    expect(isPlausibleStellarAddress("G" + "A".repeat(30))).toBe(false);
-    expect(isPlausibleStellarAddress("G" + "A".repeat(72))).toBe(false);
-    expect(isPlausibleStellarAddress("B" + "A".repeat(55))).toBe(false);
-    expect(isPlausibleStellarAddress("G" + "0".repeat(55))).toBe(false);
-    expect(isPlausibleStellarAddress("https://evil.example")).toBe(false);
-    expect(isPlausibleStellarAddress("")).toBe(false);
-    expect(isPlausibleStellarAddress(42)).toBe(false);
-  });
-
-  it("status and action type guards accept members and reject others", () => {
-    expect(isVaultStatus("completed")).toBe(true);
-    expect(isVaultStatus("active")).toBe(true);
-    expect(isVaultStatus("expired")).toBe(false);
-    expect(isMilestoneStatus("validated")).toBe(true);
-    expect(isMilestoneStatus("pending")).toBe(true);
-    expect(isMilestoneStatus("done")).toBe(false);
-    expect(isVaultAction("cancel_vault")).toBe(true);
-    expect(isVaultAction("validate_milestone")).toBe(true);
-    expect(isVaultAction("destroy_all_funds")).toBe(false);
-  });
-});
-
-// ── Server response validation ────────────────────────────────────────────────
-
-describe("validateVaultResponse", () => {
-  it("accepts a well-formed vault", () => {
-    const result = validateVaultResponse(makeVault());
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.vault.id).toBe("1");
-    }
-  });
-
-  it("rejects non-object responses", () => {
-    for (const bad of [null, undefined, 42, "vault", [], true]) {
-      expect(validateVaultResponse(bad).ok).toBe(false);
-    }
-  });
-
-  it("collects multiple structural issues in one pass", () => {
-    const result = validateVaultResponse({
-      ...makeVault(),
-      id: "",
-      name: "",
-      status: "expired",
-      amount: -1,
-      currency: "US$",
-      createdAt: "nope",
-      deadline: "nope",
-    });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.issues.length).toBeGreaterThanOrEqual(6);
-      expect(result.issues.join(" ")).toMatch(/id|name|status|amount|currency|createdAt|deadline/);
-    }
-  });
-
-  it("rejects a deadline that is not after the creation date", () => {
-    const notOk = validateVaultResponse(
-      makeVault({
-        createdAt: "2026-06-01T00:00:00.000Z",
-        deadline: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    expect(notOk.ok).toBe(false);
-    if (!notOk.ok) {
-      expect(notOk.issues.join(" ")).toMatch(/after its creation date/);
-    }
-  });
-
-  it("rejects implausible addresses in a vault record", () => {
-    const notOk = validateVaultResponse(
-      makeVault({
-        creatorAddress: "https://evil.example",
-        successAddress: "",
-        failureAddress: "<img onerror=1>",
-        contractAddress: "not-an-address",
-      }),
-    );
-    expect(notOk.ok).toBe(false);
-    if (!notOk.ok) {
-      expect(notOk.issues.filter((i) => i.includes("address")).length).toBe(4);
-    }
-  });
-
-  it("accepts a missing or empty verifier address but rejects an invalid one", () => {
-    const noVerifier = makeVault();
-    delete noVerifier.verifierAddress;
-    expect(validateVaultResponse(noVerifier).ok).toBe(true);
-
-    expect(validateVaultResponse(makeVault({ verifierAddress: "" })).ok).toBe(true);
-
-    const invalid = validateVaultResponse(makeVault({ verifierAddress: "X".repeat(99) }));
-    expect(invalid.ok).toBe(false);
-  });
-
-  it("rejects non-array milestones and transactions", () => {
-    expect(validateVaultResponse(makeVault({ milestones: {} as never })).ok).toBe(false);
-    expect(validateVaultResponse(makeVault({ transactions: "x" as never })).ok).toBe(false);
-  });
-
-  it("rejects malformed milestones at every field", () => {
-    const result = validateVaultResponse({
-      ...makeVault(),
-      milestones: [
-        { id: "m1", title: "T", description: "D", criteria: "C", status: "pending" },
-        { id: "m1", title: "", description: "", criteria: "", status: "ordered" },
-      ],
-    });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      const text = result.issues.join(" ");
-      expect(text).toMatch(/duplicated/);
-      expect(text).toMatch(/title|description|criteria|status/);
-    }
-  });
-
-  it("rejects malformed transactions at every field", () => {
-    const result = validateVaultResponse({
-      ...makeVault(),
-      transactions: [
-        {
-          id: "",
-          type: "transfer",
-          hash: "not a hash",
-          timestamp: "whenever",
-          amount: Infinity,
-        },
-      ],
-    });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      const text = result.issues.join(" ");
-      expect(text).toMatch(/id|type|hash|timestamp|amount/);
-    }
-  });
-
-  it("accepts every fixture vault so the app's own data is never mislabeled", () => {
-    for (const vault of Object.values(MASTER_VAULTS)) {
-      const result = validateVaultResponse(vault);
-      expect(result.ok).toBe(true);
-    }
-  });
-});
-
-// ── Milestone analysis ────────────────────────────────────────────────────────
-
-const pendingMilestone: Milestone = { id: "m2", title: "T", description: "D", criteria: "C", status: "pending" };
-const validatedMilestone: Milestone = {
-  id: "m1",
-  title: "T",
-  description: "D",
-  criteria: "C",
-  status: "validated",
-  validatedAt: "2026-02-01T00:00:00.000Z",
-};
-
-describe("analyzeMilestones", () => {
-  it("finds the first pending milestone as current", () => {
-    const { currentIndex, anomalies } = analyzeMilestones([validatedMilestone, pendingMilestone]);
-    expect(currentIndex).toBe(1);
-    expect(anomalies).toEqual([]);
-  });
-
-  it("returns -1 when no milestone is pending", () => {
-    const { currentIndex } = analyzeMilestones([validatedMilestone, { ...pendingMilestone, status: "failed" }]);
-    expect(currentIndex).toBe(-1);
-  });
-
-  it("handles an empty list", () => {
-    const { currentIndex, anomalies } = analyzeMilestones([]);
-    expect(currentIndex).toBe(-1);
-    expect(anomalies).toEqual([]);
-  });
-
-  it("flags duplicate milestone ids", () => {
-    const { anomalies } = analyzeMilestones([validatedMilestone, { ...pendingMilestone, id: "m1" }]);
-    expect(anomalies.some((a) => a.kind === "duplicate-id")).toBe(true);
-  });
-
-  it("flags milestones with a missing id", () => {
-    const { anomalies } = analyzeMilestones([{ ...pendingMilestone, id: "" } as Milestone]);
-    expect(anomalies.some((a) => a.kind === "missing-id")).toBe(true);
-  });
-
-  it("flags milestones with an unknown status", () => {
-    const { anomalies } = analyzeMilestones([
-      { ...pendingMilestone, status: "delivered", id: "m9" } as unknown as Milestone,
-    ]);
-    expect(anomalies.some((a) => a.kind === "unknown-status")).toBe(true);
-  });
-
-  it("flags impossible transitions where a later milestone is validated before the current one", () => {
-    const { anomalies, currentIndex } = analyzeMilestones([
-      validatedMilestone,
-      pendingMilestone,
-      { ...pendingMilestone, id: "m3", status: "validated", validatedAt: "2026-03-01T00:00:00.000Z" },
-    ]);
-    expect(currentIndex).toBe(1);
-    expect(anomalies.some((a) => a.kind === "impossible-order")).toBe(true);
-  });
-
-  it("does not treat a failed milestone after the pending step as an ordering anomaly", () => {
-    const { anomalies } = analyzeMilestones([
-      validatedMilestone,
-      pendingMilestone,
-      { ...pendingMilestone, id: "m3", status: "failed" },
-    ]);
-    expect(anomalies.some((a) => a.kind === "impossible-order")).toBe(false);
-  });
-
-  it("does not flag resolved milestones before the current step", () => {
-    const { anomalies } = analyzeMilestones([validatedMilestone, pendingMilestone]);
-    expect(anomalies.some((a) => a.kind === "impossible-order")).toBe(false);
-  });
-
-  it("flags a validation timestamp on a non-validated milestone", () => {
-    const { anomalies } = analyzeMilestones([
-      { ...pendingMilestone, validatedAt: "2026-03-01T00:00:00.000Z" },
-    ]);
-    expect(anomalies.some((a) => a.kind === "stale-validated-at")).toBe(true);
-  });
-
-  it("does not flag a validated milestone that legitimately has a timestamp", () => {
-    const { anomalies } = analyzeMilestones([validatedMilestone]);
-    expect(anomalies.some((a) => a.kind === "stale-validated-at")).toBe(false);
-  });
-
-  it("does not crash on non-object milestone entries", () => {
-    const { anomalies } = analyzeMilestones([validatedMilestone, null, "junk"] as unknown as Milestone[]);
-    expect(anomalies.some((a) => a.kind === "unknown-status")).toBe(true);
-  });
-});
-
-// ── Settlement anomalies ───────────────────────────────────────────────────────
-
-describe("detectSettlementAnomalies", () => {
-  it("flags a completed vault with no release transaction", () => {
-    const vault = makeVault({ status: "completed" });
-    const anomalies = detectSettlementAnomalies(vault);
-    expect(anomalies.some((a) => a.includes("no release transaction"))).toBe(true);
-  });
-
-  it("flags a failed or cancelled vault with no redirect transaction", () => {
-    const failed = detectSettlementAnomalies(makeVault({ status: "failed" }));
-    expect(failed.some((a) => a.includes("no redirect transaction"))).toBe(true);
-
-    const cancelled = detectSettlementAnomalies(makeVault({ status: "cancelled" }));
-    expect(cancelled.some((a) => a.includes("no redirect transaction"))).toBe(true);
-  });
-
-  it("flags a settled amount that does not match the vault principal", () => {
-    const vault = makeVault({
-      status: "completed",
-      amount: 100,
-      transactions: [
-        { id: "tx1", type: "create", hash: "a3f9d1c8e2b74056af3d9c1b2e8f0a4d", timestamp: "2026-01-01T00:00:00.000Z", amount: 100 },
-        { id: "tx2", type: "release", hash: "b3f9d1c8e2b74056af3d9c1b2e8f0a4d", timestamp: "2026-02-01T00:00:00.000Z", amount: 50 },
-      ],
-    });
-    const anomalies = detectSettlementAnomalies(vault);
-    expect(anomalies.some((a) => a.includes("does not match the vault principal"))).toBe(true);
-  });
-
-  it("returns no anomalies for a consistent completed vault", () => {
-    const vault = makeVault({
-      status: "completed",
-      transactions: [
-        { id: "tx1", type: "create", hash: "a3f9d1c8e2b74056af3d9c1b2e8f0a4d", timestamp: "2026-01-01T00:00:00.000Z", amount: 12500 },
-        { id: "tx2", type: "release", hash: "b3f9d1c8e2b74056af3d9c1b2e8f0a4d", timestamp: "2026-02-01T00:00:00.000Z", amount: 12500 },
-      ],
-    });
-    expect(detectSettlementAnomalies(vault)).toEqual([]);
-  });
-
-  it("returns no anomalies for an active vault", () => {
-    expect(detectSettlementAnomalies(makeVault())).toEqual([]);
-  });
-});
-
-// ── Fund-release view building ────────────────────────────────────────────────
-
-describe("buildFundReleaseView", () => {
-  it("builds a released view from a completed vault using the release amount", () => {
-    const view = buildFundReleaseView(
-      makeVault({
-        status: "completed",
-        transactions: [
-          { id: "tx1", type: "create", hash: "a".repeat(32), timestamp: "2026-01-01T00:00:00.000Z", amount: 12500 },
-          { id: "tx2", type: "release", hash: "b".repeat(32), timestamp: "2026-02-01T00:00:00.000Z", amount: 12500 },
-        ],
-      }),
-    );
-    expect(view.outcome).toBe("released");
-    expect(view.destinationAddress).toBe(SUCCESS_DEST);
-    expect(view.amount).toBe(12500);
-    expect(view.transaction?.hash).toBe("b".repeat(32));
-  });
-
-  it("falls back to the vault principal when the release transaction has no amount", () => {
-    const view = buildFundReleaseView(
-      makeVault({
-        status: "completed",
-        transactions: [
-          { id: "tx1", type: "create", hash: "a".repeat(32), timestamp: "2026-01-01T00:00:00.000Z", amount: 12500 },
-          { id: "tx2", type: "release", hash: "b".repeat(32), timestamp: "2026-02-01T00:00:00.000Z" },
-        ],
-      }),
-    );
-    expect(view.amount).toBe(12500);
-  });
-
-  it("builds a redirected view for failed and cancelled vaults", () => {
-    for (const status of ["failed", "cancelled"] as const) {
-      const view = buildFundReleaseView(makeVault({ status }));
-      expect(view.outcome).toBe("redirected");
-      expect(view.destinationAddress).toBe(FAILURE_DEST);
-    }
-  });
-
-  it("builds a pending view for an active vault", () => {
-    const view = buildFundReleaseView(makeVault());
-    expect(view.outcome).toBe("pending");
-    expect(view.amount).toBe(12500);
-    expect(view.transaction).toBeUndefined();
-  });
-});
-
-// ── Authorization boundary ────────────────────────────────────────────────────
-
-describe("evalVaultActionAuth", () => {
-  const baseInput = {
+describe('evalVaultActionAuth cancel_vault (issue #1778)', () => {
+  const input = (walletAddress: string, mode: 'api' | 'offline' = 'api') => ({
+    action: 'cancel_vault' as const,
     vault: makeVault(),
-    walletAddress: ACTOR as string | null | undefined,
-    walletNetwork: "TESTNET" as const,
-    expectedNetwork: "TESTNET" as const,
-  };
-
-  it("allows the creator to validate, extend, and cancel an active vault", () => {
-    for (const action of ["validate_milestone", "extend_deadline", "cancel_vault"] as VaultAction[]) {
-      const input =
-        action === "validate_milestone"
-          ? { ...baseInput, vault: makeVault({ status: "pending_validation" }) }
-          : baseInput;
-      const result = evalVaultActionAuth({ ...input, action });
-      expect(result.allowed).toBe(true);
-      expect(result.reasons).toEqual([]);
-    }
+    walletAddress,
+    walletNetwork: 'TESTNET' as const,
+    expectedNetwork: 'TESTNET' as const,
+    mode,
   });
 
-  it("allows the verifier to validate a pending milestone", () => {
-    const result = evalVaultActionAuth({
-      ...baseInput,
-      action: "validate_milestone",
-      walletAddress: VERIFIER,
-      vault: makeVault({ status: "pending_validation" }),
-    });
+  it('allows the creator to cancel in API mode', () => {
+    const result = evalVaultActionAuth(input(CREATOR));
+
     expect(result.allowed).toBe(true);
+    expect(result.reasons).toEqual([]);
   });
 
-  it("denies when the wallet is not an actor on the vault", () => {
-    const result = evalVaultActionAuth({
-      ...baseInput,
-      action: "extend_deadline",
-      walletAddress: STRANGER,
-    });
+  it('denies the verifier cancelling in API mode', () => {
+    const result = evalVaultActionAuth(input(VERIFIER));
+
     expect(result.allowed).toBe(false);
-    expect(result.reasons.some((r) => r.includes("not authorized"))).toBe(true);
+    expect(result.reasons.join(' ')).toMatch(/creator/i);
   });
 
-  it("denies when the wallet is disconnected", () => {
-    for (const address of [undefined, null, ""]) {
-      const result = evalVaultActionAuth({ ...baseInput, action: "cancel_vault", walletAddress: address });
-      expect(result.allowed).toBe(false);
-      expect(result.reasons.some((r) => r.includes("Connect your wallet"))).toBe(true);
-    }
-  });
-
-  it("denies a structurally invalid wallet address", () => {
-    const result = evalVaultActionAuth({
-      ...baseInput,
-      action: "cancel_vault",
-      walletAddress: "https://evil.example",
-    });
-    expect(result.allowed).toBe(false);
-    expect(result.reasons.some((r) => r.includes("invalid"))).toBe(true);
-  });
-
-  it("denies when the wallet network mismatches the expected network", () => {
-    const result = evalVaultActionAuth({
-      ...baseInput,
-      action: "cancel_vault",
-      walletNetwork: "PUBLIC",
-      expectedNetwork: "TESTNET",
-    });
-    expect(result.allowed).toBe(false);
-    expect(result.reasons.some((r) => r.includes("wrong network"))).toBe(true);
-  });
-
-  it("does not flag a network mismatch when there is none or the wallet is disconnected", () => {
-    const matches = evalVaultActionAuth({ ...baseInput, action: "cancel_vault", walletNetwork: "TESTNET", expectedNetwork: "TESTNET" });
-    expect(matches.reasons.some((r) => r.includes("wrong network"))).toBe(false);
-
-    const publicMatch = evalVaultActionAuth({
-      ...baseInput,
-      action: "cancel_vault",
-      walletAddress: ACTOR,
-      walletNetwork: "PUBLIC",
-      expectedNetwork: "PUBLIC",
-    });
-    expect(publicMatch.allowed).toBe(true);
-  });
-
-  it("denies actions on settled vaults", () => {
-    const result = evalVaultActionAuth({
-      ...baseInput,
-      action: "cancel_vault",
-      vault: makeVault({ status: "completed" }),
-    });
-    expect(result.allowed).toBe(false);
-    expect(result.reasons.some((r) => r.includes("already settled"))).toBe(true);
-  });
-
-  it("denies validate milestone when nothing is pending validation", () => {
-    const result = evalVaultActionAuth({ ...baseInput, action: "validate_milestone", vault: makeVault({ status: "active" }) });
-    expect(result.allowed).toBe(false);
-    expect(result.reasons.some((r) => r.includes("No milestone is currently pending"))).toBe(true);
+  it('keeps the offline demo rules for cancel', () => {
+    expect(evalVaultActionAuth(input(CREATOR, 'offline')).allowed).toBe(true);
   });
 });

@@ -3,6 +3,11 @@ import { Modal } from './Modal';
 import { X, AlertTriangle, CheckCircle, XCircle, ExternalLink } from 'lucide-react';
 import { Text } from './Text';
 import { SafeLink } from './SafeLink';
+import { useT } from '../i18n';
+import {
+  useWritesBlocked,
+  WRITES_BLOCKED_MODAL_HINT_ID,
+} from '../hooks/useWritesBlocked';
 
 interface ConfirmationModalProps {
   isOpen: boolean;
@@ -13,6 +18,10 @@ interface ConfirmationModalProps {
   evidenceUrl?: string;
   /** When set, the modal confirms a batch action affecting this many tasks. */
   affectedCount?: number;
+
+  /** Optional error to surface while the modal is open (e.g. validation or
+   *  submission failures). */
+  error?: string | null;
 
   /** Simple confirmation mode — shows a generic title/message with Confirm/Cancel. */
   simpleConfirm?: {
@@ -46,9 +55,12 @@ export function ConfirmationModal({
   initialNotes = '',
   evidenceUrl,
   affectedCount,
+  error,
   simpleConfirm,
   isSubmitting = false,
 }: ConfirmationModalProps) {
+  const t = useT();
+  const { blocked, reason } = useWritesBlocked();
   const [decision, setDecision] = useState<'approve' | 'reject' | null>(initialDecision || null);
   const [notes, setNotes] = useState(initialNotes);
 
@@ -75,23 +87,34 @@ export function ConfirmationModal({
         overlayClassName="fixed inset-0 z-[var(--z-index-modal)] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
         contentClassName="modal-content-default rounded-xl max-w-lg w-full overflow-hidden flex flex-col"
       >
-        <div className="px-6 py-4 border-b flex justify-between items-center bg-gray-50 dark:bg-gray-900/50">
-          <Text role="title" as="h2" id="modal-title" className="text-gray-900 dark:text-white">
-            {simpleConfirm ? simpleConfirm.title : 'Confirm Validation'}
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-[var(--border)] flex justify-between items-center bg-[var(--surface)]">
+          <Text role="title" as="h2" id="modal-title" className="text-[var(--text)]">
+            {simpleConfirm ? simpleConfirm.title : t('common.confirmValidation')}
           </Text>
           <button
             onClick={onClose}
             disabled={isSubmitting}
-            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors rounded-full hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-            aria-label="Close modal"
+            className="p-2 text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--hover)] transition-colors rounded-full disabled:opacity-50 disabled:cursor-not-allowed"
+            aria-label={t('common.closeModal')}
           >
             <X size={20} />
           </button>
         </div>
 
         <div className="px-6 py-6 flex flex-col gap-6 overflow-y-auto max-h-[70vh]">
+          {error && (
+            <div
+              role="alert"
+              aria-live="polite"
+              className="rounded border px-4 py-3 text-sm"
+              style={{ borderColor: 'var(--danger)', color: 'var(--danger)', background: 'var(--danger-transparent)' }}
+            >
+              {error}
+            </div>
+          )}
           {simpleConfirm ? (
-            <Text role="body" as="p" className="text-gray-700 dark:text-gray-300">
+            <Text role="body" as="p" className="text-[var(--muted)]">
               {simpleConfirm.message}
             </Text>
           ) : (
@@ -99,18 +122,17 @@ export function ConfirmationModal({
               {typeof affectedCount === 'number' && affectedCount > 0 && (
                 <div
                   data-testid="batch-affected-count"
-                  className="p-3 rounded-lg bg-gray-100 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-700"
+                  className="p-3 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
                 >
-                  <Text role="body" as="p" className="text-gray-700 dark:text-gray-300">
-                    This action will affect <span className="font-bold">{affectedCount}</span>{' '}
-                    {affectedCount === 1 ? 'validation' : 'validations'}.
+                  <Text role="body" as="p" className="text-[var(--muted)]">
+                    {t('common.affectedValidations', { count: affectedCount })}
                   </Text>
                 </div>
               )}
 
               <div className="flex flex-col gap-3">
-                <Text role="body" as="span" className="font-semibold text-gray-700 dark:text-gray-300">
-                  Final Decision
+                <Text role="body" as="span" className="font-semibold text-[var(--muted)]">
+                  {t('common.finalDecision')}
                 </Text>
                 <div className="grid grid-cols-2 gap-4">
                   <button
@@ -118,45 +140,56 @@ export function ConfirmationModal({
                     disabled={isSubmitting}
                     className={`flex items-center justify-center gap-2 p-3 rounded-lg border-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                       decision === 'approve'
-                        ? 'border-green-500 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400'
-                        : 'border-gray-200 dark:border-gray-700 hover:border-green-200 dark:hover:border-green-800'
+                        ? 'border-[var(--success)] bg-[var(--success-transparent)] text-[var(--success-text)]'
+                        : 'border-[var(--border)] hover:border-[var(--success)]'
                     }`}
                   >
                     <CheckCircle size={18} />
-                    <span className="font-medium">Approve</span>
+                    <span className="font-medium">{t('common.approve')}</span>
                   </button>
                   <button
                     onClick={() => setDecision('reject')}
                     disabled={isSubmitting}
                     className={`flex items-center justify-center gap-2 p-3 rounded-lg border-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                       decision === 'reject'
-                        ? 'border-red-500 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400'
-                        : 'border-gray-200 dark:border-gray-700 hover:border-red-200 dark:hover:border-red-800'
+                        ? 'border-[var(--danger)] bg-[var(--danger-transparent)] text-[var(--danger-text)]'
+                        : 'border-[var(--border)] hover:border-[var(--danger)]'
                     }`}
                   >
                     <XCircle size={18} />
-                    <span className="font-medium">Reject</span>
+                    <span className="font-medium">{t('common.reject')}</span>
                   </button>
                 </div>
               </div>
 
               {decision && (
                 <div
-                  className={`p-4 rounded-lg flex gap-3 ${
+                  className="p-4 rounded-lg flex gap-3 border"
+                  style={
                     decision === 'approve'
-                      ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800'
-                      : 'bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-blue-800'
-                  }`}
+                      ? {
+                          background: 'var(--warning-transparent)',
+                          color: 'var(--warning-text)',
+                          borderColor: 'var(--warning)',
+                        }
+                      : {
+                          background: 'var(--accent-transparent)',
+                          color: 'var(--accent)',
+                          borderColor: 'var(--accent)',
+                        }
+                  }
                 >
                   <AlertTriangle className="flex-shrink-0" size={20} />
                   <div>
                     <Text role="caption" as="p" className="font-bold mb-1">
-                      {decision === 'approve' ? 'Irreversible Action' : 'Action Notification'}
+                      {decision === 'approve'
+                        ? t('common.irreversibleAction')
+                        : t('common.actionNotification')}
                     </Text>
                     <Text role="caption" as="p">
                       {decision === 'approve'
-                        ? 'Approval will trigger an on-chain transaction to release vault funds. This action cannot be undone.'
-                        : 'Rejection will notify the vault owner to revise and resubmit. Funds will remain locked in the vault.'}
+                        ? t('common.approvalWarning')
+                        : t('common.rejectionWarning')}
                     </Text>
                   </div>
                 </div>
@@ -164,23 +197,23 @@ export function ConfirmationModal({
 
               {evidenceUrl && (
                 <div className="flex flex-col gap-2">
-                  <Text role="body" as="span" className="font-semibold text-gray-700 dark:text-gray-300 text-sm">
-                    Review Evidence
+                  <Text role="body" as="span" className="font-semibold text-[var(--muted)] text-sm">
+                    {t('common.reviewEvidence')}
                   </Text>
                   <SafeLink
                     href={evidenceUrl}
-                    className="flex items-center gap-2 text-sm text-blue-600 dark:text-blue-400 hover:underline w-fit"
+                    className="flex items-center gap-2 text-sm text-[var(--accent)] hover:underline w-fit"
                   >
                     <ExternalLink size={14} />
-                    View submitted proof
+                    {t('common.viewSubmittedProof')}
                   </SafeLink>
                 </div>
               )}
 
               <div className="flex flex-col gap-2">
                 <label htmlFor="modal-notes">
-                  <Text role="body" as="span" className="font-semibold text-gray-700 dark:text-gray-300 text-sm">
-                    Verification Notes {decision === 'reject' && <span className="text-red-500">*</span>}
+                  <Text role="body" as="span" className="font-semibold text-[var(--muted)] text-sm">
+                    {t('common.verificationNotes')} {decision === 'reject' && <span className="text-[var(--danger)]">*</span>}
                   </Text>
                 </label>
                 <textarea
@@ -189,13 +222,15 @@ export function ConfirmationModal({
                   onChange={(e) => setNotes(e.target.value)}
                   disabled={isSubmitting}
                   placeholder={
-                    decision === 'reject' ? 'Reason for rejection is required...' : 'Add optional comments for the owner...'
+                    decision === 'reject'
+                      ? t('common.rejectionReasonRequiredPlaceholder')
+                      : t('common.optionalCommentsPlaceholder')
                   }
-                  className="w-full min-h-[100px] p-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-sm"
+                  className="w-full min-h-[100px] p-3 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-[var(--text)] focus:ring-[length:var(--focus-ring-width)] focus:ring-[var(--focus-ring-color)] focus:ring-offset-[length:var(--focus-ring-offset)] focus:border-transparent outline-none transition-all text-sm"
                 />
                 {decision === 'reject' && !notes.trim() && (
-                  <Text role="caption" as="span" className="text-red-500">
-                    Notes are required for rejection.
+                  <Text role="caption" as="span" className="text-[var(--danger-text)]">
+                    {t('common.notesRequiredForRejection')}
                   </Text>
                 )}
               </div>
@@ -203,32 +238,52 @@ export function ConfirmationModal({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t bg-gray-50 dark:bg-gray-900/50 flex justify-end gap-3">
+        {/* Footer */}
+        <div className="px-6 py-4 border-t border-[var(--border)] bg-[var(--surface)] flex justify-end gap-3">
+          {blocked && (
+            <Text
+              role="caption"
+              as="p"
+              id={WRITES_BLOCKED_MODAL_HINT_ID}
+              className="text-sm text-[var(--danger-text)]"
+            >
+              {reason}
+            </Text>
+          )}
           <button
             onClick={onClose}
             disabled={isSubmitting}
-            className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-4 py-2 text-sm font-medium text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--hover)] rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             onClick={simpleConfirm ? () => onConfirm('approve', '') : handleConfirm}
-            disabled={simpleConfirm ? isSubmitting : isConfirmDisabled || isSubmitting}
-            className={`px-6 py-2 text-sm font-bold text-white rounded-lg transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 ${
+            disabled={
+              blocked ||
+              (simpleConfirm ? isSubmitting : isConfirmDisabled || isSubmitting)
+            }
+            aria-describedby={blocked ? WRITES_BLOCKED_MODAL_HINT_ID : undefined}
+            className="px-6 py-2 text-sm font-bold rounded-lg transition-all shadow-md active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+            style={
               simpleConfirm
-                ? 'bg-red-600 hover:bg-red-700 shadow-red-200 dark:shadow-none'
+                ? { background: 'var(--danger)', color: 'var(--accent-fg)' }
                 : decision === 'approve'
-                ? 'bg-green-600 hover:bg-green-700 shadow-green-200 dark:shadow-none'
+                ? { background: 'var(--success)', color: 'var(--accent-fg)' }
                 : decision === 'reject'
-                ? 'bg-red-600 hover:bg-red-700 shadow-red-200 dark:shadow-none'
-                : 'bg-blue-600 hover:bg-blue-700'
-            }`}
+                ? { background: 'var(--danger)', color: 'var(--accent-fg)' }
+                : { background: 'var(--accent)', color: 'var(--accent-fg)' }
+            }
           >
             {isSubmitting
-              ? 'Submitting…'
+              ? t('common.submitting')
               : simpleConfirm
-              ? (simpleConfirm.confirmLabel || 'Confirm')
-              : `Confirm ${decision ? (decision.charAt(0).toUpperCase() + decision.slice(1)) : ''}`}
+              ? (simpleConfirm.confirmLabel || t('common.confirm'))
+              : decision
+              ? t('common.confirmDecision', {
+                  decision: t(decision === 'approve' ? 'common.approve' : 'common.reject'),
+                })
+              : t('common.confirm')}
           </button>
         </div>
       </Modal>

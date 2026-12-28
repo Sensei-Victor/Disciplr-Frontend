@@ -1,6 +1,10 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { vi } from 'vitest';
 import { StatusChip, ChipStatus } from '../StatusChip';
+import { logger } from '../../utils/logger';
+import { LocaleProvider } from '../../i18n';
+import { es } from '../../i18n/es';
 import '@testing-library/jest-dom';
 
 describe('StatusChip Component', () => {
@@ -55,12 +59,49 @@ describe('StatusChip Component', () => {
     unmountLg();
   });
 
-  it('falls back gracefully to cancelled config on unknown status', () => {
-    // We suppress the console error for unknown status (TS would normally catch this, but in pure JS it might happen)
-    // @ts-expect-error - unknown status is intentionally exercised for fallback behavior
-    render(<StatusChip status="unknown_status" />);
-    const chip = screen.getByLabelText('Cancelled');
-    expect(chip).toHaveTextContent('Cancelled');
+  it('renders a translated neutral label and warns on unknown status', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    render(<StatusChip status={'unknown_status' as unknown as ChipStatus} />);
+    const chip = screen.getByLabelText('Unknown');
+    expect(chip).toHaveTextContent('Unknown');
+    expect(chip).toHaveStyle({ color: 'var(--muted)' });
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('unknown_status')
+    );
+    warnSpy.mockRestore();
+  });
+
+  it('renders unmapped runtime status like pending with the neutral label', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    render(<StatusChip status={'pending' as unknown as ChipStatus} />);
+    const chip = screen.getByLabelText('Unknown');
+    expect(chip).toHaveTextContent('Unknown');
+    expect(chip).not.toHaveTextContent('Cancelled');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('pending')
+    );
+    warnSpy.mockRestore();
+  });
+
+  it('allows overriding label on unknown status', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    render(
+      <StatusChip
+        status={'unknown_status' as unknown as ChipStatus}
+        label="Custom Unknown"
+      />
+    );
+    const chip = screen.getByLabelText('Custom Unknown');
+    expect(chip).toHaveTextContent('Custom Unknown');
+    warnSpy.mockRestore();
+  });
+
+  it('falls back to Unknown when status is empty string', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    render(<StatusChip status={'' as unknown as ChipStatus} />);
+    const chip = screen.getByLabelText('Unknown');
+    expect(chip).toHaveTextContent('Unknown');
+    warnSpy.mockRestore();
   });
 
   it('applies additional classNames correctly', () => {
@@ -87,5 +128,15 @@ describe('StatusChip Component', () => {
     render(<StatusChip status="pending_validation" label="Awaiting review" />);
     const chip = screen.getByLabelText('Awaiting review');
     expect(chip).not.toHaveAttribute('tabIndex');
+  });
+
+  it('renders status labels in Spanish', () => {
+    render(
+      <LocaleProvider initialLocale="es" catalogs={{ es }}>
+        <StatusChip status="pending_validation" />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByLabelText('Pendiente de validación')).toBeInTheDocument();
   });
 });

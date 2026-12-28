@@ -1,10 +1,11 @@
 export interface CreateVaultFormValues {
+  name: string;
   amount: string;
   deadline: string;
   successAddress: string;
   failureAddress: string;
+  verifierAddress: string;
   milestones?: CreateVaultMilestoneInput[];
-  verifierAddress?: string;
   milestoneTitle?: string;
   milestoneCriteria?: string;
 }
@@ -12,15 +13,54 @@ export interface CreateVaultFormValues {
 export interface CreateVaultMilestoneInput {
   title: string;
   criteria: string;
+  /** Per-milestone USDC amount entered by the user (optional; empty = auto-split). */
+  amount?: string;
+  /** ISO-8601 due date for this milestone (optional). */
+  dueDate?: string;
+}
+
+export const VALIDATION_CODES = [
+  "name.required",
+  "name.controlCharacters",
+  "name.length",
+  "amount.invalid",
+  "deadline.inPast",
+  "address.invalid",
+  "address.contractNotSupported",
+  "failureAddress.sameAsSuccess",
+  "verifier.required",
+  "verifier.isCreator",
+  "verifier.sameAsSuccess",
+  "verifier.sameAsFailure",
+  "milestones.required",
+  "milestones.amountMismatch",
+  "milestone.title.required",
+  "milestone.title.unique",
+  "milestone.title.tooLong",
+  "milestone.criteria.required",
+  "milestone.criteria.tooLong",
+  "milestone.amount.invalid",
+  "milestone.dueDate.required",
+  "milestone.dueDate.notIncreasing",
+  "milestone.dueDate.afterDeadline",
+] as const;
+
+export type ValidationCode = (typeof VALIDATION_CODES)[number];
+
+export interface ValidationIssue {
+  code: ValidationCode;
+  params?: Record<string, string | number>;
 }
 
 export interface CreateVaultMilestoneRowErrors {
-  title?: string;
-  criteria?: string;
+  title?: ValidationIssue;
+  criteria?: ValidationIssue;
+  amount?: ValidationIssue;
+  dueDate?: ValidationIssue;
 }
 
 export interface CreateVaultMilestoneErrors {
-  form?: string;
+  form?: ValidationIssue;
   rows?: CreateVaultMilestoneRowErrors[];
 }
 
@@ -30,22 +70,35 @@ type CreateVaultFieldName = Exclude<
 >;
 
 export type CreateVaultErrors = Partial<
-  Record<CreateVaultFieldName, string>
-> & {
+  Record<CreateVaultFieldName, ValidationIssue>
+>
+ & {
   milestones?: CreateVaultMilestoneErrors;
 };
 
-const USDC_AMOUNT = /^(?:0|[1-9]\d*)(?:\.\d{1,7})?$/;
+type CreateVaultValidationValues = Omit<
+  CreateVaultFormValues,
+  "name" | "verifierAddress"
+> &
+  Partial<Pick<CreateVaultFormValues, "name" | "verifierAddress">>;
+
+const USCC_AMOUNT = /^(?:0|[1-9]\d*)(?:\.\d{1,7})?$/;
 
 export const MILESTONE_TITLE_MAX = 100;
 export const MILESTONE_CRITERIA_MAX = 500;
+export const VAULT_NAME_MIN = 3;
+export const VAULT_NAME_MAX = 80;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
 
-import { isValidStellarAddress } from './stellarAddress';
-export { isValidStellarAddress };
+import { isValidStellarAddress, isAccountAddress } from './stellarAddress';
+import { isApiEnabled } from '../services/api';
+import { usdcToStroops, sumStroops } from './allocation';
+export { isValidStellarAddress, isAccountAddress };
+
 
 export function isValidUsdcAmount(amount: string): boolean {
   const normalized = amount.trim();
-  if (!USDC_AMOUNT.test(normalized)) return false;
+  if (!USCC_AMOUNT.test(normalized)) return false;
   return Number(normalized) > 0;
 }
 
@@ -58,12 +111,20 @@ export function isFutureDeadline(deadline: string, now = new Date()): boolean {
  * Validates an array of milestone inputs.
  * Returns undefined when all milestones are valid.
  * Returns a CreateVaultMilestoneErrors object when validation fails.
+ *
+ * When `vaultAmount` and `vaultDeadline` are provided the function also
+ * validates that:
+ *  - Per-milestone amounts (if any are set) sum to exactly the vault amount
+ *    using integer-stroop arithmetic.
+ *  - Due dates are strictly increasing and on or before the vault deadline.
  */
 export function validateMilestones(
   milestones: CreateVaultMilestoneInput[] | undefined,
+  vaultAmount?: string,
+  vaultDeadline?: string,
 ): CreateVaultMilestoneErrors | undefined {
   if (!milestones || milestones.length === 0) {
-    return { form: "Add at least one milestone." };
+    return { form: { code: "milestones.required" } };
   }
 
   // Check for duplicate titles (case-insensitive)
@@ -74,79 +135,167 @@ export function validateMilestones(
   }
   const hasDuplicates = Object.values(titleCounts).some((count) => count > 1);
 
+  // Determine whether the user has provided any explicit amounts / due dates
+  const anyAmountSet = milestones.some((m) => (m.amount ?? '').trim() !== '');
+  const anyDueDateSet = milestones.some((m) => (m.dueDate ?? '').trim() !== '');
+
+  // Validate amount sum when vault total is known
+  let amountSumError: ValidationIssue | undefined;
+  if (anyAmountSet && vaultAmount) {
+    const totalStroops = usdcToStroops(vaultAmount);
+    const milestoneStroops = milestones.map((m) =>
+      usdcToStroops((m.amount ?? '').trim() || '0'),
+    );
+    const milestoneSum = sumStroops(milestoneStroops);
+    if (milestoneSum !== totalStroops) {
+      amountSumError = { code: "milestones.amountMismatch" };
+    }
+  }
+
+  // Validate due-date ordering when any are present
+  const deadlineMs = vaultDeadline ? new Date(vaultDeadline).getTime() : undefined;
+
   const rowErrors: CreateVaultMilestoneRowErrors[] = milestones.map((m, i) => {
     const rowError: CreateVaultMilestoneRowErrors = {};
 
     if (hasDuplicates && titleCounts[normalizedTitles[i]] > 1) {
-      rowError.title = "Milestone titles must be unique.";
+      rowError.title = { code: "milestone.title.unique" };
     } else if (!m.title.trim()) {
-      rowError.title = "Enter a milestone title.";
+      rowError.title = { code: "milestone.title.required" };
+    } else if (m.title.trim().length > MILESTONE_TITLE_MAX) {
+      rowError.title = { code: "milestone.title.tooLong", params: { max: MILESTONE_TITLE_MAX } };
     }
 
     if (!m.criteria.trim()) {
-      rowError.criteria = "Enter milestone criteria.";
+      rowError.criteria = { code: "milestone.criteria.required" };
+    } else if (m.criteria.trim().length > MILESTONE_CRITERIA_MAX) {
+      rowError.criteria = { code: "milestone.criteria.tooLong", params: { max: MILESTONE_CRITERIA_MAX } };
+    }
+
+    if (anyAmountSet) {
+      const rawAmt = (m.amount ?? '').trim();
+      if (rawAmt !== '' && !isValidUsdcAmount(rawAmt)) {
+        rowError.amount = { code: "milestone.amount.invalid" };
+      }
+    }
+
+    if (anyDueDateSet) {
+      const rawDate = (m.dueDate ?? '').trim();
+      if (!rawDate) {
+        rowError.dueDate = { code: "milestone.dueDate.required" };
+      } else {
+        const ms = new Date(rawDate).getTime();
+        if (!Number.isFinite(ms)) {
+          rowError.dueDate = { code: "milestone.dueDate.required" };
+        } else {
+          // Check strictly increasing
+          if (i > 0) {
+            const prevRaw = (milestones[i - 1].dueDate ?? '').trim();
+            const prevMs = prevRaw ? new Date(prevRaw).getTime() : NaN;
+            if (Number.isFinite(prevMs) && ms <= prevMs) {
+              rowError.dueDate = { code: "milestone.dueDate.notIncreasing" };
+            }
+          }
+          // Check on or before vault deadline
+          if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && ms > deadlineMs) {
+            rowError.dueDate = { code: "milestone.dueDate.afterDeadline" };
+          }
+        }
+      }
     }
 
     return rowError;
   });
 
   const anyRowErrors = rowErrors.some(
-    (r) => r.title !== undefined || r.criteria !== undefined,
+    (r) => r.title !== undefined || r.criteria !== undefined || r.amount !== undefined || r.dueDate !== undefined,
   );
-  if (anyRowErrors) {
-    return { rows: rowErrors };
+
+  if (anyRowErrors || amountSumError) {
+    return { ...(amountSumError ? { form: amountSumError } : {}), rows: rowErrors };
   }
 
   return undefined;
 }
 
 export function validateCreateVault(
-  values: CreateVaultFormValues,
+  values: CreateVaultValidationValues,
   now = new Date(),
+  creatorAddress?: string | null,
 ): CreateVaultErrors {
   const errors: CreateVaultErrors = {};
+  const rawName = values.name ?? "";
+  const name = rawName.trim();
   const successAddress = values.successAddress.trim();
   const failureAddress = values.failureAddress.trim();
+  const verifierAddress = values.verifierAddress?.trim() ?? "";
+
+  if (!name) {
+    errors.name = { code: "name.required" };
+  } else if (CONTROL_CHARACTERS.test(rawName)) {
+    errors.name = { code: "name.controlCharacters" };
+  } else if (name.length < VAULT_NAME_MIN || name.length > VAULT_NAME_MAX) {
+    errors.name = {
+      code: "name.length",
+      params: { min: VAULT_NAME_MIN, max: VAULT_NAME_MAX },
+    };
+  }
 
   if (!isValidUsdcAmount(values.amount)) {
-    errors.amount = "Enter a positive USDC amount with up to 7 decimal places.";
+    errors.amount = { code: "amount.invalid" };
   }
 
   if (!isFutureDeadline(values.deadline, now)) {
-    errors.deadline = "Choose a future deadline.";
+    errors.deadline = { code: "deadline.inPast" };
   }
 
-  if (!isValidStellarAddress(successAddress)) {
-    errors.successAddress = "Enter a valid Stellar public key starting with G or C.";
-  }
-
-  if (!isValidStellarAddress(failureAddress)) {
-    errors.failureAddress = "Enter a valid Stellar public key starting with G or C.";
-  } else if (successAddress === failureAddress) {
-    errors.failureAddress =
-      "Failure destination must be different from success destination.";
-  }
-
-  // Validate verifierAddress only when provided and non-empty
-  if (values.verifierAddress !== undefined) {
-    const verifierAddress = values.verifierAddress.trim();
-    if (verifierAddress) {
-      if (!isValidStellarAddress(verifierAddress)) {
-        errors.verifierAddress =
-          "Enter a valid Stellar public key starting with G or C.";
-      } else if (verifierAddress === successAddress) {
-        errors.verifierAddress =
-          "Verifier must be different from the success destination.";
-      } else if (verifierAddress === failureAddress) {
-        errors.verifierAddress =
-          "Verifier must be different from the failure destination.";
-      }
+  if (isApiEnabled()) {
+    if (!isValidStellarAddress(successAddress)) {
+      errors.successAddress = { code: "address.invalid" };
+    } else if (!isAccountAddress(successAddress)) {
+      errors.successAddress = { code: "address.contractNotSupported" };
     }
+
+    if (!isValidStellarAddress(failureAddress)) {
+      errors.failureAddress = { code: "address.invalid" };
+    } else if (!isAccountAddress(failureAddress)) {
+      errors.failureAddress = { code: "address.contractNotSupported" };
+    } else if (successAddress === failureAddress) {
+      errors.failureAddress = { code: "failureAddress.sameAsSuccess" };
+    }
+  } else {
+    if (!isValidStellarAddress(successAddress)) {
+      errors.successAddress = { code: "address.invalid" };
+    }
+
+    if (!isValidStellarAddress(failureAddress)) {
+      errors.failureAddress = { code: "address.invalid" };
+    } else if (successAddress === failureAddress) {
+      errors.failureAddress = { code: "failureAddress.sameAsSuccess" };
+    }
+  }
+
+
+  if (!verifierAddress) {
+    errors.verifierAddress = { code: "verifier.required" };
+  } else if (!isValidStellarAddress(verifierAddress)) {
+    errors.verifierAddress = { code: "address.invalid" };
+  } else if (!isAccountAddress(verifierAddress)) {
+    errors.verifierAddress = { code: "address.contractNotSupported" };
+  } else if (
+    creatorAddress?.trim() &&
+    verifierAddress === creatorAddress.trim()
+  ) {
+    errors.verifierAddress = { code: "verifier.isCreator" };
+  } else if (verifierAddress === successAddress) {
+    errors.verifierAddress = { code: "verifier.sameAsSuccess" };
+  } else if (verifierAddress === failureAddress) {
+    errors.verifierAddress = { code: "verifier.sameAsFailure" };
   }
 
   // Validate milestones array only when the field is present
   if ("milestones" in values) {
-    const milestoneErrors = validateMilestones(values.milestones);
+    const milestoneErrors = validateMilestones(values.milestones, values.amount, values.deadline);
     if (milestoneErrors) {
       errors.milestones = milestoneErrors;
     }
@@ -156,9 +305,12 @@ export function validateCreateVault(
   if (values.milestoneTitle !== undefined) {
     const title = values.milestoneTitle.trim();
     if (!title) {
-      errors.milestoneTitle = "Enter a milestone title.";
+      errors.milestoneTitle = { code: "milestone.title.required" };
     } else if (title.length > MILESTONE_TITLE_MAX) {
-      errors.milestoneTitle = `Milestone title must be ${MILESTONE_TITLE_MAX} characters or fewer.`;
+      errors.milestoneTitle = {
+        code: "milestone.title.tooLong",
+        params: { max: MILESTONE_TITLE_MAX },
+      };
     }
   }
 
@@ -166,9 +318,12 @@ export function validateCreateVault(
   if (values.milestoneCriteria !== undefined) {
     const criteria = values.milestoneCriteria.trim();
     if (!criteria) {
-      errors.milestoneCriteria = "Enter the milestone criteria.";
+      errors.milestoneCriteria = { code: "milestone.criteria.required" };
     } else if (criteria.length > MILESTONE_CRITERIA_MAX) {
-      errors.milestoneCriteria = `Milestone criteria must be ${MILESTONE_CRITERIA_MAX} characters or fewer.`;
+      errors.milestoneCriteria = {
+        code: "milestone.criteria.tooLong",
+        params: { max: MILESTONE_CRITERIA_MAX },
+      };
     }
   }
 

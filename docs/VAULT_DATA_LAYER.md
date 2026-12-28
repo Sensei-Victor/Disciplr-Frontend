@@ -88,6 +88,37 @@ return streams.flatMap((s) => s.records.map(toVaultActivityRecord));
 
 ---
 
+## Cached Queries (`useCachedQuery`, #1807)
+
+React views should load vault data through `useCachedQuery` (`src/hooks/useCachedQuery.ts`) instead of ad-hoc `useEffect` + `cancelled` flags. The hook wraps the service-layer cache (`cached()` + `subscribe()` in `src/services/queryCache.ts`) and returns `{ data, error, status, isStale, refetch }`:
+
+```ts
+const { data, error, status, isStale, refetch } = useCachedQuery<Vault[]>(
+  "vaults",
+  () => listVaults(),
+  { staleMs: 15_000 },
+);
+```
+
+- **Keys must match the service cache keys** so invalidations reach mounted views: `"vaults"` for the list and `` `vault:${id}` `` for a single vault (the same keys `listVaults`/`getVault` cache under). Calling `invalidateVaultCaches(id)` after a mutation refetches every mounted consumer of those keys.
+- **Stale-while-revalidate:** fresh entries (`staleMs`) are served without fetching; stale entries are shown immediately while a background fetch refreshes them and notifies subscribers.
+- **Focus revalidation:** window focus, tab becoming visible, and connectivity recovery revalidate the key, throttled to at most once per 30s per key (`FOCUS_REVALIDATE_THROTTLE_MS`, overridable via `focusThrottleMs`).
+- **Key changes:** a new key (e.g. wallet/vault switch) drops the previous key's data immediately unless `keepPreviousData: true` is set (intended for paginated keys).
+- **Safety:** no state updates after unmount; `enabled: false` skips fetching entirely (used for invalid vault ids).
+- **Fixture mode:** the hook only talks to the in-memory cache and the supplied fetcher, so it works unchanged with the mock-backed `vaultService` when the API is disabled — the fetcher decides fixture vs. API behavior.
+
+Current consumers: `useVaultDetail` (`vault:<id>` and `vault:timeline:<id>` for the event timeline) and the Vaults page loader (`"vaults"`).
+---
+## Vault Event Timeline (`GET /vaults/:id/timeline`, #1780)
+The vault detail timeline is authoritative server data when available:
+- **Service seam:** `getVaultTimeline(id)` (`src/services/vaultService.ts`) reads `apiGetVaultTimeline(id)` (`src/services/api.ts`) and caches under `vaultTimelineCacheKey(id)` → `vault:timeline:<id>` — a prefix of `vault:`, so `invalidateVaultCaches()` (called after every vault mutation) drops it. It resolves `null` when the API is disabled, in demo mode, or for demo/hostile ids, and rejects propagate to the caller.
+- **Parsing:** each `{ timestamp, data }` item is validated by `parseApiTimelineEvent` (mirrors `parseApiActivity`). Malformed rows are dropped with a `logger.warn` carrying only the row index and issue codes — never the raw payload. Unknown `action`/`type` discriminators render with the neutral `Vault Event` label instead of crashing.
+- **Hook:** `useVaultDetail` fetches the timeline alongside the vault and exposes `{ timeline, timelineSource }` where `timelineSource` is `"api"`, `"loading"` or `"derived"`. A failed, empty, demo or offline timeline read never blocks the vault view.
+- **Rendering:** `VaultTimelineCard` renders API events as an ordered list (`<ol>/<li>`) with each timestamp in a `<time dateTime>` element, the actor through `AddressDisplay` and transaction hashes as explorer links (`getExplorerTxUrl`). More than ten events collapse behind a Show all button. When no server events exist the card keeps the derived lifecycle stages (`vaultLifecycleStages`) with a small "Derived" hint.
+
+
+---
+
 ## Pre-existing Data Inconsistency Resolved
 
 Before this PR, `Dashboard.tsx` and `Vaults.tsx` each declared their own local mock arrays. These **disagreed** with `VaultDetail.tsx` for the same vault ids:

@@ -1,8 +1,10 @@
-import { act, render, screen, fireEvent, within } from '@testing-library/react';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import ValidationDetail from '../ValidationDetail';
 import { useVerifierStore } from '../../Zustand/Store';
+import { useConnectivityStore } from '../../services/connectivity';
+import { WRITES_BLOCKED_HINT_ID } from '../../hooks/useWritesBlocked';
 import { getNotesDraftKey } from '../../utils/notesDraft';
 
 // Mock focus-trap-react as it can be tricky in jsdom
@@ -13,6 +15,21 @@ vi.mock('focus-trap-react', () => ({
 // Mock Zustand store
 vi.mock('../../Zustand/Store', () => ({
   useVerifierStore: vi.fn(),
+}));
+
+const { mockGetMilestoneApprovalStatus } = vi.hoisted(() => ({
+  mockGetMilestoneApprovalStatus: vi.fn(),
+}));
+
+vi.mock('../../services/vaultService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/vaultService')>();
+  return { ...actual, getMilestoneApprovalStatus: mockGetMilestoneApprovalStatus };
+});
+
+let mockWalletAddress: string | null = null;
+vi.mock('../../context/WalletContext', () => ({
+  useOptionalWallet: () => (mockWalletAddress ? { address: mockWalletAddress } : undefined),
+  useWallet: () => ({ address: mockWalletAddress }),
 }));
 
 const mockNavigate = vi.fn();
@@ -60,13 +77,28 @@ describe('ValidationDetail Page', () => {
   beforeEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    useConnectivityStore.getState().reset();
+    vi.unstubAllEnvs();
     mockVaultId = 'v-101';
+    mockWalletAddress = null;
+    mockGetMilestoneApprovalStatus.mockReset();
+    mockGetMilestoneApprovalStatus.mockResolvedValue({
+      approvedCount: 0,
+      approvalThreshold: 1,
+      isApproved: false,
+      approvals: [],
+    });
     window.localStorage.clear();
     mockStore({
       pendingValidations: mockPendingValidations,
       approveValidation: mockApproveValidation,
       rejectValidation: mockRejectValidation,
     });
+  });
+
+  afterEach(() => {
+    act(() => useConnectivityStore.getState().reset());
+    vi.unstubAllEnvs();
   });
 
   it('renders task details correctly', () => {
@@ -376,7 +408,7 @@ describe('ValidationDetail Page', () => {
     expect(screen.getByText('github.com')).toBeInTheDocument();
   });
 
-  it('renders evidence preview card with Figma badge for Figma URLs', () => {
+  it('renders evidence preview card with Figma badge and actual hostname for Figma URLs', () => {
     mockStore({
       pendingValidations: [{ ...mockPendingValidations[0], evidenceUrl: 'https://www.figma.com/file/abc123' }],
       approveValidation: mockApproveValidation,
@@ -390,7 +422,63 @@ describe('ValidationDetail Page', () => {
     );
 
     expect(screen.getByText('Figma')).toBeInTheDocument();
-    expect(screen.getByText('figma.com')).toBeInTheDocument();
+    expect(screen.getByText('www.figma.com')).toBeInTheDocument();
+  });
+
+  it('renders evidence preview card with GitHub badge and actual subdomain host for gist.github.com', () => {
+    mockStore({
+      pendingValidations: [{ ...mockPendingValidations[0], evidenceUrl: 'https://gist.github.com/user/12345' }],
+      approveValidation: mockApproveValidation,
+      rejectValidation: mockRejectValidation,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/verifier/v-101']}>
+        <ValidationDetail />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('GitHub')).toBeInTheDocument();
+    expect(screen.getByText('gist.github.com')).toBeInTheDocument();
+  });
+
+  it('renders Other badge and real hostname for look-alike and punycode hosts', () => {
+    mockStore({
+      pendingValidations: [
+        { ...mockPendingValidations[0], evidenceUrl: 'https://github.com.evil.io/pull/42' },
+      ],
+      approveValidation: mockApproveValidation,
+      rejectValidation: mockRejectValidation,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/verifier/v-101']}>
+        <ValidationDetail />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByTestId('evidence-kind-badge')).toHaveTextContent('Other');
+    expect(screen.queryByText('GitHub')).not.toBeInTheDocument();
+    expect(screen.getByTestId('evidence-host')).toHaveTextContent('github.com.evil.io');
+  });
+
+  it('does not render an IPFS badge above [Invalid Link] for ipfs:// scheme URLs', () => {
+    mockStore({
+      pendingValidations: [
+        { ...mockPendingValidations[0], evidenceUrl: 'ipfs://QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco' },
+      ],
+      approveValidation: mockApproveValidation,
+      rejectValidation: mockRejectValidation,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/verifier/v-101']}>
+        <ValidationDetail />
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByText('IPFS')).not.toBeInTheDocument();
+    expect(screen.getByText('[Invalid Link]')).toBeInTheDocument();
   });
 
   it('renders evidence preview card with IPFS badge for IPFS URLs', () => {
@@ -677,5 +765,467 @@ describe('ValidationDetail Page', () => {
     // Check both
     fireEvent.click(screen.getByLabelText('Criterion B'));
     expect(screen.getByRole('button', { name: /Approve Milestone/i })).not.toBeDisabled();
+  });
+
+  describe('Multi-verifier approval progress', () => {
+    const approver = 'GBVAQKGA5P4TIZSZJBS5AW3XNJOTYG6I3Y5CLIGCBBUZDHMVF7YE7XCQ';
+    const multiTask = {
+      ...mockPendingValidations[0],
+      vaultId: 'vault-1',
+      milestoneId: 'm-1',
+    };
+
+    it('renders 1 of 3 approvals with the approving address and progressbar values', async () => {
+      vi.stubEnv('VITE_API', 'https://api.test/api');
+      mockGetMilestoneApprovalStatus.mockResolvedValue({
+        approvedCount: 1,
+        approvalThreshold: 3,
+        isApproved: false,
+        approvals: [approver],
+      });
+      mockStore({
+        pendingValidations: [multiTask],
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue: vi.fn(),
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      const progress = await screen.findByRole('progressbar', { name: 'Approval progress' });
+      expect(progress).toHaveAttribute('aria-valuenow', '1');
+      expect(progress).toHaveAttribute('aria-valuemax', '3');
+      expect(screen.getByText(/1 of 3 approvals/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(`Address ${approver}`)).toBeInTheDocument();
+    });
+
+    it('disables Approve when the connected wallet already approved', async () => {
+      vi.stubEnv('VITE_API', 'https://api.test/api');
+      mockWalletAddress = approver;
+      mockGetMilestoneApprovalStatus.mockResolvedValue({
+        approvedCount: 1,
+        approvalThreshold: 3,
+        isApproved: false,
+        approvals: [approver],
+      });
+      mockStore({
+        pendingValidations: [multiTask],
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue: vi.fn(),
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      await screen.findByRole('progressbar', { name: 'Approval progress' });
+      expect(screen.getByRole('button', { name: /Approve Milestone/i })).toBeDisabled();
+    });
+
+    it('refetches status and force-refreshes the queue after a multi-verifier approval', async () => {
+      vi.stubEnv('VITE_API', 'https://api.test/api');
+      const loadQueue = vi.fn();
+      const approveValidation = vi.fn().mockResolvedValue(undefined);
+      mockGetMilestoneApprovalStatus
+        .mockResolvedValueOnce({
+          approvedCount: 1,
+          approvalThreshold: 3,
+          isApproved: false,
+          approvals: ['GOTHER'],
+        })
+        .mockResolvedValue({
+          approvedCount: 2,
+          approvalThreshold: 3,
+          isApproved: false,
+          approvals: ['GOTHER', approver],
+        });
+      mockStore({
+        pendingValidations: [multiTask],
+        approveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      await screen.findByRole('progressbar', { name: 'Approval progress' });
+      fireEvent.click(screen.getByRole('button', { name: /Approve Milestone/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Approve/i }));
+
+      await waitFor(() => expect(loadQueue).toHaveBeenCalledWith({ force: true }));
+      await waitFor(() => expect(mockGetMilestoneApprovalStatus.mock.calls.length).toBeGreaterThan(1));
+      await waitFor(() => expect(screen.getByText(/2 of 3 approvals/i)).toBeInTheDocument());
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('shows an informational message when the approval was already recorded (409)', async () => {
+      const loadQueue = vi.fn();
+      mockApproveValidation.mockResolvedValueOnce('You have already approved this milestone.');
+      mockStore({
+        pendingValidations: mockPendingValidations,
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('Approve Milestone'));
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Approve/i }));
+
+      const notice = await screen.findByRole('status');
+      expect(notice).toHaveTextContent(/already approved/i);
+      expect(loadQueue).toHaveBeenCalledWith({ force: true });
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Failure Path & Boundary Coverage', () => {
+    it('handles undefined or null pendingValidations store state gracefully', () => {
+      mockStore({
+        pendingValidations: undefined,
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Validation Not Found')).toBeInTheDocument();
+    });
+
+    it('handles whitespace-only or empty vaultId by showing Validation Not Found', () => {
+      mockVaultId = '   ';
+      render(
+        <MemoryRouter initialEntries={['/verifier/   ']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Validation Not Found')).toBeInTheDocument();
+    });
+
+    it('handles invalid deadline date string without throwing NaN', () => {
+      mockStore({
+        pendingValidations: [{ ...mockPendingValidations[0], deadline: 'invalid-date' }],
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Deadline: 0 days remaining')).toBeInTheDocument();
+    });
+
+    it('deduplicates duplicate criteria strings and enables approval when all unique criteria are checked', () => {
+      mockStore({
+        pendingValidations: [
+          {
+            ...mockPendingValidations[0],
+            criteria: ['Criterion A', 'Criterion A', 'Criterion B', '   '],
+          },
+        ],
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      // Should render unique non-empty criteria
+      const criterionACheckboxes = screen.getAllByLabelText('Criterion A');
+      expect(criterionACheckboxes.length).toBe(1);
+
+      expect(screen.getByRole('button', { name: /Approve Milestone/i })).toBeDisabled();
+
+      fireEvent.click(screen.getByLabelText('Criterion A'));
+      fireEvent.click(screen.getByLabelText('Criterion B'));
+
+      expect(screen.getByRole('button', { name: /Approve Milestone/i })).not.toBeDisabled();
+    });
+
+    it('prevents approval when criteria gate is closed even if approval action is triggered', () => {
+      mockStore({
+        pendingValidations: mockPendingWithCriteria,
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      // Trigger reject modal to get modal open, then switch decision to approve
+      fireEvent.click(screen.getByText('Reject Milestone'));
+      const modal = screen.getByRole('dialog');
+      const approveBtnInModal = within(modal).getByRole('button', { name: /Approve/i });
+      fireEvent.click(approveBtnInModal);
+
+      const confirmBtn = screen.getByRole('button', { name: /Confirm Approve/i });
+      fireEvent.click(confirmBtn);
+
+      expect(mockApproveValidation).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/milestone criteria gate is not open|all criteria must be completed/i);
+    });
+
+    it('displays error alert and recovers gracefully when approveValidation throws an error', async () => {
+      const failingApprove = vi.fn().mockImplementation(() => {
+        throw new Error('On-chain RPC connection failed');
+      });
+
+      mockStore({
+        pendingValidations: mockPendingValidations,
+        approveValidation: failingApprove,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('Approve Milestone'));
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Approve/i }));
+
+      expect(failingApprove).toHaveBeenCalledWith('v-101', '');
+      expect(mockNavigate).not.toHaveBeenCalled();
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('On-chain RPC connection failed');
+
+      // Dismiss error
+      fireEvent.click(screen.getByRole('button', { name: /Dismiss error/i }));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('handles async rejection failure and retains notes draft for retry', async () => {
+      let rejectPromiseReject: (reason?: unknown) => void;
+      const failingAsyncReject = vi.fn().mockImplementation(() => {
+        return new Promise((_, reject) => {
+          rejectPromiseReject = reject;
+        });
+      });
+
+      mockStore({
+        pendingValidations: mockPendingValidations,
+        approveValidation: mockApproveValidation,
+        rejectValidation: failingAsyncReject,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      const notesInput = screen.getByPlaceholderText(/Start adding your review notes here/i);
+      fireEvent.change(notesInput, { target: { value: 'Incomplete proof details.' } });
+
+      fireEvent.click(screen.getByText('Reject Milestone'));
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Reject/i }));
+
+      await act(async () => {
+        rejectPromiseReject!(new Error('Network request timed out'));
+      });
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Network request timed out');
+      expect(notesInput).toHaveValue('Incomplete proof details.');
+    });
+
+    it('prevents concurrent double-submission during in-flight action', async () => {
+      let resolveAction: (val: unknown) => void;
+      const slowAction = vi.fn().mockImplementation(() => {
+        return new Promise((resolve) => {
+          resolveAction = resolve;
+        });
+      });
+
+      mockStore({
+        pendingValidations: mockPendingValidations,
+        approveValidation: slowAction,
+        rejectValidation: mockRejectValidation,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('Approve Milestone'));
+      const confirmBtn = screen.getByRole('button', { name: /Confirm Approve/i });
+
+      // Click once
+      fireEvent.click(confirmBtn);
+      // Click again while in-flight
+      fireEvent.click(confirmBtn);
+
+      expect(slowAction).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveAction!(true);
+      });
+    });
+
+    it('waits for queue load before showing "Validation Not Found" for an unknown ID', () => {
+      mockVaultId = 'v-unknown';
+      const mockLoadQueue = vi.fn();
+
+      mockStore({
+        pendingValidations: [],
+        queueStatus: 'loading',
+        queueError: null,
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue: mockLoadQueue,
+      });
+
+      const { rerender } = render(
+        <MemoryRouter initialEntries={['/verifier/queue/v-unknown']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByLabelText(/loading validation details/i)).toBeInTheDocument();
+      expect(screen.queryByText('Validation Not Found')).not.toBeInTheDocument();
+
+      mockStore({
+        pendingValidations: [],
+        queueStatus: 'ready',
+        queueError: null,
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue: mockLoadQueue,
+      });
+
+      rerender(
+        <MemoryRouter initialEntries={['/verifier/queue/v-unknown']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Validation Not Found')).toBeInTheDocument();
+    });
+
+    it('shows error alert with Retry when queue load fails on ValidationDetail', () => {
+      mockVaultId = 'v-unknown';
+      const mockLoadQueue = vi.fn();
+
+      mockStore({
+        pendingValidations: [],
+        queueStatus: 'error',
+        queueError: 'Unable to load the verifier queue. Please try again.',
+        approveValidation: mockApproveValidation,
+        rejectValidation: mockRejectValidation,
+        loadQueue: mockLoadQueue,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/verifier/queue/v-unknown']}>
+          <ValidationDetail />
+        </MemoryRouter>
+      );
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Unable to load the verifier queue. Please try again.');
+      expect(screen.queryByText('Validation Not Found')).not.toBeInTheDocument();
+
+      fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
+      expect(mockLoadQueue).toHaveBeenCalledWith({ force: true });
+    });
+  });
+
+  describe('Connectivity write blocking', () => {
+    const HINT =
+      'You are offline - actions will be available when the connection returns';
+
+    it('disables Approve with a linked hint during api-down and re-enables on recovery', () => {
+      vi.stubEnv('VITE_API', 'https://api.disciplr.test');
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>,
+      );
+
+      const approve = screen.getByRole('button', { name: /Approve Milestone/i });
+      const reject = screen.getByRole('button', { name: /Reject Milestone/i });
+
+      act(() => useConnectivityStore.getState().setStatus('api-down'));
+
+      expect(approve).toBeDisabled();
+      expect(reject).toBeDisabled();
+      expect(approve).toHaveAttribute('aria-describedby', WRITES_BLOCKED_HINT_ID);
+      expect(document.getElementById(WRITES_BLOCKED_HINT_ID)).toHaveTextContent(HINT);
+
+      act(() => useConnectivityStore.getState().setStatus('online'));
+
+      expect(approve).toBeEnabled();
+      expect(reject).toBeEnabled();
+      expect(approve).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('disables confirmation modal confirm button when the connection drops', () => {
+      vi.stubEnv('VITE_API', 'https://api.disciplr.test');
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(screen.getByText('Approve Milestone'));
+      const confirm = screen.getByRole('button', { name: /Confirm Approve/i });
+      expect(confirm).toBeEnabled();
+
+      act(() => useConnectivityStore.getState().setStatus('offline'));
+
+      expect(confirm).toBeDisabled();
+      expect(confirm).toHaveAttribute(
+        'aria-describedby',
+        'writes-blocked-modal-hint',
+      );
+    });
+
+    it('never blocks when the API is disabled', () => {
+      vi.stubEnv('VITE_API', '');
+      render(
+        <MemoryRouter initialEntries={['/verifier/v-101']}>
+          <ValidationDetail />
+        </MemoryRouter>,
+      );
+
+      act(() => useConnectivityStore.getState().setStatus('offline'));
+
+      expect(screen.getByRole('button', { name: /Approve Milestone/i })).toBeEnabled();
+      expect(document.getElementById(WRITES_BLOCKED_HINT_ID)).toBeNull();
+    });
   });
 });

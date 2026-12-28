@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { transitionEnter } from "../utils/motion";
 import { useNotification } from "@/Zustand/Store";
+import { useOptionalWallet } from "@/context/WalletContext";
+import { markAllNotificationsRead, markNotificationRead } from "@/hooks/useNotificationSync";
 import { MdOutlineSettingsInputComposite } from "react-icons/md";
 import { X } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -11,19 +13,43 @@ import { usePrefersReducedMotion } from "../utils/usePrefersReducedMotion";
 import { Pagination } from "@/components/Pagination";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { paginate } from "@/utils/paginate";
+import type { NotificationItem } from "@/Zustand/Store";
+import {
+  NOTIFICATION_PAGE_SIZE_OPTIONS,
+  persistNotificationPageSize,
+  readNotificationPageSize,
+} from "../utils/pageSizePref";
 
 export default function Notification() {
+  const wallet = useOptionalWallet();
+  const isDemo = wallet?.isDemo ?? false;
   const notifications = useNotification((state) => state.notification);
-  const setNotifications = useNotification((state) => state.setNotification);
+  const nextCursor = useNotification((state) => state.nextCursor);
+  const isLoadingMore = useNotification((state) => state.isLoadingMore);
+  const loadMore = useNotification((state) => state.loadMore);
   const dismiss = useNotification((state) => state.dismiss);
   const clearAll = useNotification((state) => state.clearAll);
+  const hasUnread = useMemo(
+    () => Array.isArray(notifications) && notifications.some((n) => !n.isRead),
+    [notifications],
+  );
   const [currentFilterReadSeletion, setCurrentFilterReadSeletion] = useState("all");
   const [currentFilterTypeSeletion, setCurrentFilterTypeSeletion] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isPreferenceOpen, setIsPreferenceOpen] = useState(false);
   const [showClearModal, setShowClearModal] = useState(false);
-  const itemsPerPage = 5;
+  const [pageSize, setPageSize] = useState<number>(() => readNotificationPageSize());
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const handlePageSizeChange = (newSize: number) => {
+    const nextSize = persistNotificationPageSize(newSize);
+    setPageSize(nextSize);
+    const totalPages = Math.max(1, Math.ceil(filteredNotifications.length / nextSize));
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  };
 
   const prefersReducedMotion = usePrefersReducedMotion(); // <-- Consume the preference status
 
@@ -35,6 +61,7 @@ export default function Notification() {
   const filteredNotifications = useMemo(() => {
     let filtered = notifications;
     if (!filtered) return [];
+    if (!Array.isArray(filtered)) return [];
 
     if (currentFilterReadSeletion !== "all") {
       filtered = filtered.filter(
@@ -51,8 +78,20 @@ export default function Notification() {
     return filtered;
   }, [notifications, currentFilterReadSeletion, currentFilterTypeSeletion]);
 
-  const pagination = paginate(filteredNotifications, currentPage, itemsPerPage);
+  const pagination = paginate(filteredNotifications, currentPage, pageSize);
   const currentData = pagination.items;
+
+  // Invariant: currentPage must always be within [1, pagination.totalPages].
+  // If filters or data shrink the result set, clamp the page to avoid
+  // rendering an empty page while valid items exist on earlier pages.
+  useEffect(() => {
+    const totalPages = Math.max(1, pagination.pageCount ?? 1);
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    } else if (currentPage < 1) {
+      setCurrentPage(1);
+    }
+  }, [currentPage, pagination.pageCount]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -104,21 +143,54 @@ export default function Notification() {
     setCurrentPage(1);
   }, [currentFilterReadSeletion, currentFilterTypeSeletion, notifications]);
 
+  // Invariant: setRead must be idempotent and must not mutate unrelated
+  // notifications. It must also tolerate stale ids (already dismissed).
   const setRead = (id: string) => {
-    setNotifications(
-      notifications.map((n) =>
-        n.id === id ? { ...n, isRead: true } : n,
-      ),
-    );
+    if (typeof id !== "string" || id.length === 0) return;
+    const current = useNotification.getState().notification;
+    if (!Array.isArray(current)) return;
+    const target = current.find((n) => n.id === id);
+    if (!target || target.isRead) return;
+    try {
+      void markNotificationRead(id, { isDemo });
+      setActionError(null);
+    } catch {
+      setActionError("Unable to mark notification as read. Please retry.");
+    }
   };
 
+  const handleMarkAllRead = () => {
+    try {
+      void markAllNotificationsRead({ isDemo });
+      setActionError(null);
+    } catch {
+      setActionError("Unable to mark notifications as read. Please retry.");
+    }
+  };
+
+  // Invariant: dismiss must be idempotent and tolerate unknown ids.
   const handleDismiss = (id: string) => {
-    dismiss(id);
+    if (typeof id !== "string" || id.length === 0) return;
+    const current = useNotification.getState().notification;
+    if (!Array.isArray(current)) return;
+    if (!current.some((n) => n.id === id)) return;
+    try {
+      dismiss(id);
+      setActionError(null);
+    } catch (err) {
+      setActionError("Unable to dismiss notification. Please retry.");
+    }
   };
 
   const handleClearAll = () => {
-    clearAll();
-    setShowClearModal(false);
+    try {
+      clearAll();
+      setActionError(null);
+    } catch (err) {
+      setActionError("Unable to clear notifications. Please retry.");
+    } finally {
+      setShowClearModal(false);
+    }
   };
 
   const statusLabel =
@@ -138,6 +210,11 @@ export default function Notification() {
 
   return (
     <>
+      {actionError && (
+        <div role="alert" className="text-sm text-red-600 mb-2">
+          {actionError}
+        </div>
+      )}
       <div ref={containerRef} className="flex justify-between items-center">
         <div className="text-xl font-bold">Notification Page </div>
         <div className="flex gap-5 items-center justify-center">
@@ -169,7 +246,7 @@ export default function Notification() {
                 }
                 setIsFilterOpen((prev) => !prev);
               }}
-              className="bg-[var(--accent)] px-3 py-2 rounded-md"
+              className="bg-[var(--accent)] text-[var(--accent-fg)] px-3 py-2 rounded-md"
             >
               Filter
             </button>
@@ -193,6 +270,7 @@ export default function Notification() {
                       value={currentFilterReadSeletion}
                       name="filter_by_read"
                       id="read"
+                      aria-label="Filter by read status"
                     >
                       <option value="all">All</option>
                       <option value="0">Unread</option>
@@ -205,6 +283,7 @@ export default function Notification() {
                       value={currentFilterTypeSeletion}
                       name="filter_by_type"
                       id="type"
+                      aria-label="Filter by category"
                     >
                       <option value="all">All</option>
                       <option value="vault">Vault</option>
@@ -218,10 +297,19 @@ export default function Notification() {
               )}
             </AnimatePresence>
           </div>
+          {hasUnread && (
+            <button
+              type="button"
+              onClick={handleMarkAllRead}
+              className="border border-[var(--accent)] px-3 py-2 rounded-md text-sm"
+            >
+              Mark all as read
+            </button>
+          )}
           {notifications.length > 0 && (
             <button
               onClick={() => setShowClearModal(true)}
-              className="bg-red-500 px-3 py-2 rounded-md text-white text-sm"
+              className="bg-red-700 px-3 py-2 rounded-md text-white text-sm"
             >
               Clear all
             </button>
@@ -229,18 +317,40 @@ export default function Notification() {
         </div>
       </div>
 
+      <div className="flex justify-end items-center mt-4">
+        <label
+          htmlFor="notification-page-size"
+          className="text-sm font-medium flex items-center gap-2"
+        >
+          <span>Page size:</span>
+          <select
+            id="notification-page-size"
+            aria-label="Notification page size"
+            value={pageSize}
+            onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+            className="border border-gray-300 rounded px-2 py-1 text-sm bg-white text-black"
+          >
+            {NOTIFICATION_PAGE_SIZE_OPTIONS.map((size) => (
+              <option key={size} value={size}>
+                {size}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
       <div className="flex w-full flex-col gap-5 mt-5">
         {currentData.length > 0 ? (() => {
           const groups = groupNotificationsByDate(currentData);
-          return groups.map((group) => (
+          return groups.map((group: { bucket: string; items: NotificationItem[] }) => (
             <div key={group.bucket}>
               <div
-                className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2 mt-1"
+                className="text-xs font-semibold uppercase tracking-widest text-[var(--muted)] mb-2 mt-1"
                 style={{ letterSpacing: '0.08em' }}
               >
                 {group.bucket}
               </div>
-              {group.items.map((items) => (
+              {group.items.map((items: NotificationItem) => (
                 <div
                   key={items.id}
                   className="w-full px-2 border-[var(--accent)] border-1 rounded-md mb-3"
@@ -256,6 +366,7 @@ export default function Notification() {
                         read={items.isRead}
                         isFullPage={true}
                         setRead={setRead}
+                        onDismiss={handleDismiss}
                       />
                     </div>
                     <button
@@ -280,7 +391,21 @@ export default function Notification() {
         onPageChange={setCurrentPage}
         ariaLabel="Notifications pagination"
         className="mt-8"
+        showJumpToPage
       />
+
+      {nextCursor && loadMore && (
+        <div className="flex justify-center mt-4">
+          <button
+            type="button"
+            disabled={isLoadingMore}
+            onClick={() => void loadMore()}
+            className="border border-[var(--accent)] px-4 py-2 rounded-md text-sm disabled:opacity-50"
+          >
+            {isLoadingMore ? "Loading..." : "Load more"}
+          </button>
+        </div>
+      )}
 
       <ConfirmationModal
         isOpen={showClearModal}

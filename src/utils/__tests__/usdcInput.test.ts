@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { formatUsdcInput, parseUsdcInput } from "../usdcInput";
+import {
+  formatUsdcInput,
+  getSeparators,
+  hasExcessUsdcPrecision,
+  parseUsdcInput,
+} from "../usdcInput";
 
 /* ------------------------------------------------------------------ */
 /*  formatUsdcInput                                                    */
@@ -196,6 +201,69 @@ describe("round-trip parse(format(raw))", () => {
         expect(parseUsdcInput(formatUsdcInput(parsed))).toBe(parsed);
       }),
       { numRuns: 200 }
+    );
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Locale-aware separators, parsing and formatting                     */
+/* ------------------------------------------------------------------ */
+describe("getSeparators", () => {
+  it("derives separators from Intl.NumberFormat for the locale", () => {
+    expect(getSeparators("en")).toEqual({ group: ",", decimal: "." });
+    expect(getSeparators("es")).toEqual({ group: ".", decimal: "," });
+    expect(getSeparators("es")).toBe(getSeparators("es"));
+  });
+});
+
+describe("locale-aware parsing and formatting", () => {
+  it("parses Spanish amounts into canonical dot-decimal strings", () => {
+    expect(parseUsdcInput("1.234,56", "es")).toBe("1234.56");
+    expect(parseUsdcInput("1.234.567,1234567", "es")).toBe("1234567.1234567");
+    expect(parseUsdcInput("0,1234567", "es")).toBe("0.1234567");
+  });
+
+  it("formats canonical values with the locale's separators", () => {
+    expect(formatUsdcInput("1234.56", "es")).toBe("1.234,56");
+    expect(formatUsdcInput("1234567.1234567", "es")).toBe("1.234.567,1234567");
+    expect(formatUsdcInput("1234.", "es")).toBe("1.234,");
+    expect(formatUsdcInput("1234.56", "en")).toBe("1,234.56");
+  });
+
+  it("resolves ambiguous single-separator three-digit input by the locale decimal rule", () => {
+    expect(parseUsdcInput("1.234", "en")).toBe("1.234");
+    expect(parseUsdcInput("1,234", "en")).toBe("1234");
+    expect(parseUsdcInput("1,234", "es")).toBe("1.234");
+    expect(parseUsdcInput("1.234", "es")).toBe("1234");
+  });
+
+  it("flags more than 7 fraction digits instead of accepting them", () => {
+    expect(hasExcessUsdcPrecision("0,12345678", "es")).toBe(true);
+    expect(hasExcessUsdcPrecision("1.1234567", "en")).toBe(false);
+    expect(hasExcessUsdcPrecision("1.12345678", "en")).toBe(true);
+    expect(hasExcessUsdcPrecision("1.234,56", "es")).toBe(false);
+  });
+
+  it("property: format(parse(x)) == x for canonical values in en and es", () => {
+    const digits = fc.array(fc.integer({ min: 0, max: 9 }), {
+      minLength: 1,
+      maxLength: 12,
+    });
+    const fractionDigits = fc.array(fc.integer({ min: 0, max: 9 }), {
+      maxLength: 7,
+    });
+
+    fc.assert(
+      fc.property(digits, fractionDigits, (integerDigits, decimals) => {
+        const integerPart = integerDigits.join("").replace(/^0+(?=\d)/, "");
+        const canonical = `${integerPart}.${decimals.join("")}`;
+        for (const locale of ["en", "es"] as const) {
+          expect(
+            parseUsdcInput(formatUsdcInput(canonical, locale), locale),
+          ).toBe(canonical);
+        }
+      }),
+      { numRuns: 1000 }
     );
   });
 });

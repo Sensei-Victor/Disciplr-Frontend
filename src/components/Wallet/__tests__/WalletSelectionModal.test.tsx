@@ -2,8 +2,11 @@ import { vi, describe, beforeEach, test, expect } from 'vitest';
 
 const walletState = vi.hoisted(() => ({
     connect: vi.fn(),
+    cancelConnect: vi.fn(),
+    connectDemo: vi.fn(),
     isConnecting: false,
     error: null as string | null,
+    address: null as string | null,
 }));
 
 vi.mock('@/context/WalletContext', () => ({
@@ -20,18 +23,27 @@ vi.mock('../../../utils/walletTelemetry', () => ({
 
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { WalletSelectionModal } from '../WalletSelectionModal';
+import { LocaleProvider } from '../../../i18n';
 
 function renderModal(onClose = vi.fn()) {
-    return { onClose, ...render(<WalletSelectionModal onClose={onClose} />) };
+    return { onClose, ...render(
+        <LocaleProvider initialLocale="en">
+            <WalletSelectionModal onClose={onClose} />
+        </LocaleProvider>
+    ) };
 }
 
 describe('WalletSelectionModal', () => {
     beforeEach(() => {
         walletState.connect = vi.fn().mockResolvedValue(true);
+        walletState.cancelConnect = vi.fn();
+        walletState.connectDemo = vi.fn();
         walletState.isConnecting = false;
         walletState.error = null;
+        walletState.address = null;
         telemetryMocks.recordWalletTelemetry.mockClear();
     });
+
 
     test('renders the title and Freighter option', () => {
         renderModal();
@@ -50,12 +62,12 @@ describe('WalletSelectionModal', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    test('disables the button and shows loader while isConnecting', () => {
+    test('keeps the Freighter action available while connecting so the user can recover', () => {
         walletState.isConnecting = true;
         renderModal();
 
         const btn = screen.getByText('Freighter').closest('button')!;
-        expect(btn).toBeDisabled();
+        expect(btn).not.toBeDisabled();
         expect(btn.querySelector('.loader')).toBeInTheDocument();
     });
 
@@ -96,14 +108,22 @@ describe('WalletSelectionModal', () => {
             return Promise.resolve(false);
         });
         const onClose = vi.fn();
-        const { rerender } = render(<WalletSelectionModal onClose={onClose} />);
+        const { rerender } = render(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
 
         await act(async () => {
             screen.getByText('Freighter').closest('button')!.click();
         });
 
         expect(onClose).not.toHaveBeenCalled();
-        rerender(<WalletSelectionModal onClose={onClose} />);
+        rerender(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
         expect(screen.getByText('Failed to connect wallet. Make sure Freighter is installed and unlocked.')).toBeInTheDocument();
     });
 
@@ -113,15 +133,64 @@ describe('WalletSelectionModal', () => {
             return Promise.resolve(false);
         });
         const onClose = vi.fn();
-        const { rerender } = render(<WalletSelectionModal onClose={onClose} />);
+        const { rerender } = render(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
 
         await act(async () => {
             screen.getByText('Freighter').closest('button')!.click();
         });
 
         expect(onClose).not.toHaveBeenCalled();
-        rerender(<WalletSelectionModal onClose={onClose} />);
+        rerender(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
         expect(screen.getByText('Wallet access denied.')).toBeInTheDocument();
+    });
+
+    test('does not call onClose and shows error when network error occurs', async () => {
+        walletState.connect.mockImplementation(() => {
+            walletState.error = 'Network error connecting to wallet.';
+            return Promise.resolve(false);
+        });
+        const onClose = vi.fn();
+        const { rerender } = render(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
+
+        await act(async () => {
+            screen.getByText('Freighter').closest('button')!.click();
+        });
+
+        expect(onClose).not.toHaveBeenCalled();
+        rerender(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
+        expect(screen.getByText('Network error connecting to wallet.')).toBeInTheDocument();
+    });
+
+    test('does not call onClose if connect throws an unexpected error', async () => {
+        walletState.connect.mockRejectedValue(new Error('Unexpected wallet failure'));
+        const onClose = vi.fn();
+        render(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
+
+        await act(async () => {
+            screen.getByText('Freighter').closest('button')!.click();
+        });
+
+        expect(onClose).not.toHaveBeenCalled();
     });
 
     test('prevents multiple connect calls on double click', async () => {
@@ -179,7 +248,11 @@ describe('WalletSelectionModal', () => {
         }));
         
         const onClose = vi.fn();
-        const { unmount } = render(<WalletSelectionModal onClose={onClose} />);
+        const { unmount } = render(
+            <LocaleProvider initialLocale="en">
+                <WalletSelectionModal onClose={onClose} />
+            </LocaleProvider>
+        );
         
         const btn = screen.getByText('Freighter').closest('button')!;
         
@@ -194,5 +267,27 @@ describe('WalletSelectionModal', () => {
         });
 
         expect(onClose).not.toHaveBeenCalled();
+    });
+
+    test('calls cancelConnect and onClose when modal is closed during a connection attempt', () => {
+        walletState.isConnecting = true;
+        const { onClose } = renderModal();
+
+        // Click the X close button while connecting
+        const closeBtn = document.querySelector('.wallet-close-btn') as HTMLElement;
+        closeBtn.click();
+
+        expect(walletState.cancelConnect).toHaveBeenCalledTimes(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    test('shows timeout error with retry hint and keeps Freighter button enabled', () => {
+        walletState.error = "Freighter didn't respond. Check the extension popup and try again.";
+        walletState.isConnecting = false;
+        renderModal();
+
+        expect(screen.getByText(/Freighter didn't respond/)).toBeInTheDocument();
+        const btn = screen.getByText('Freighter').closest('button')!;
+        expect(btn).not.toBeDisabled();
     });
 });

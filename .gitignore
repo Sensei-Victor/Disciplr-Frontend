@@ -1,10 +1,23 @@
 node_modules
 dist
 *.local
+*.tsbuildinfo
+/package-lock.json
 .env
 .env.*
 .DS_Store
 coverage
+test-results/
+playwright-report/
 
 # Working on it 
 .opencode
+.vercel
+.env*
+!.env.example
+
+design-system/coverage/
+
+# Playwright
+test-results
+playwright-report

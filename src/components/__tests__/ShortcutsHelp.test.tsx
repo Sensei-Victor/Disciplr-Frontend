@@ -4,6 +4,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useReducedMotion } from 'framer-motion';
 import { ShortcutsHelp } from '../ShortcutsHelp';
 import { SHORTCUTS } from '@/utils/shortcuts';
+import { registerShortcut } from '@/utils/shortcutRegistry';
+import { en, LocaleProvider } from '@/i18n';
+import { es } from '@/i18n/es';
 
 vi.mock('framer-motion', async (importOriginal) => {
   const original = await importOriginal<typeof import('framer-motion')>();
@@ -162,9 +165,9 @@ describe('ShortcutsHelp', () => {
     render(<ShortcutsHelp />);
     fireEvent.keyDown(document, { key: '?' });
 
-    SHORTCUTS.forEach(({ key, description }) => {
+    SHORTCUTS.forEach(({ key, descriptionKey }) => {
       expect(screen.getByText(key)).toBeInTheDocument();
-      expect(screen.getByText(description)).toBeInTheDocument();
+      expect(screen.getByText(en[descriptionKey])).toBeInTheDocument();
     });
   });
 
@@ -173,7 +176,7 @@ describe('ShortcutsHelp', () => {
     fireEvent.keyDown(document, { key: '?' });
 
     expect(screen.getByText('Ctrl/⌘ K')).toBeInTheDocument();
-    expect(screen.getByText('Open the command palette')).toBeInTheDocument();
+    expect(screen.getByText(en['shortcuts.openCommandPalette'])).toBeInTheDocument();
   });
 
   it('shows an empty-state message when the shortcuts list is empty', () => {
@@ -183,11 +186,23 @@ describe('ShortcutsHelp', () => {
   });
 
   it('renders shortcuts injected via props', () => {
-    const custom = [{ key: 'g', description: 'Go to home' }];
+    const custom = [{ key: 'g', descriptionKey: 'shortcuts.goToDashboard' as const }];
     render(<ShortcutsHelp shortcuts={custom} />);
     fireEvent.keyDown(document, { key: '?' });
     expect(screen.getByText('g')).toBeInTheDocument();
-    expect(screen.getByText('Go to home')).toBeInTheDocument();
+    expect(screen.getByText(en['shortcuts.goToDashboard'])).toBeInTheDocument();
+  });
+
+  it('localises the dialog and shortcut descriptions in Spanish', () => {
+    render(
+      <LocaleProvider initialLocale="es" catalogs={{ en, es }}>
+        <ShortcutsHelp />
+      </LocaleProvider>,
+    );
+    fireEvent.keyDown(document, { key: '?' });
+    expect(screen.getByRole('heading', { name: /atajos de teclado/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /cerrar atajos de teclado/i })).toBeInTheDocument();
+    expect(screen.getByText(es['shortcuts.openCommandPalette'])).toBeInTheDocument();
   });
 
   it('respects prefers-reduced-motion', () => {
@@ -195,6 +210,22 @@ describe('ShortcutsHelp', () => {
     render(<ShortcutsHelp />);
     fireEvent.keyDown(document, { key: '?' });
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('dynamically renders newly registered shortcuts from the registry', () => {
+    const unregister = registerShortcut({
+      keys: 'g q',
+      descriptionKey: 'shortcuts.goToVerifierQueue',
+      handler: vi.fn(),
+    });
+
+    render(<ShortcutsHelp />);
+    fireEvent.keyDown(document, { key: '?' });
+
+    expect(screen.getByText('g q')).toBeInTheDocument();
+    expect(screen.getByText(en['shortcuts.goToVerifierQueue'])).toBeInTheDocument();
+
+    unregister();
   });
 
   it('removes the keydown listener on unmount', () => {

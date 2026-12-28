@@ -1,67 +1,70 @@
-/**
- * Formats a raw USDC amount string for display.
- * - Adds thousands grouping (commas) on the integer part
- * - Caps decimal places at 7
- * - Preserves a trailing dot so the user can continue typing decimals
- */
-export function formatUsdcInput(raw: string): string {
-  if (!raw) return "";
+export const MAX_USDC_FRACTION_DIGITS = 7;
 
-  const dotIndex = raw.indexOf(".");
-  const integerPart = dotIndex === -1 ? raw : raw.slice(0, dotIndex);
-  let decimalPart = dotIndex === -1 ? "" : raw.slice(dotIndex + 1);
-
-  // Cap decimals at 7
-  if (decimalPart.length > 7) {
-    decimalPart = decimalPart.slice(0, 7);
-  }
-
-  // Add thousands grouping
-  const formattedInteger = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-
-  // If raw ends with ".", preserve the decimal point (user is typing decimals)
-  if (raw.endsWith(".")) {
-    return formattedInteger + ".";
-  }
-
-  if (decimalPart) {
-    return formattedInteger + "." + decimalPart;
-  }
-
-  return formattedInteger;
+export interface UsdcSeparators {
+  group: string;
+  decimal: string;
 }
 
-/**
- * Parses a display USDC amount string (possibly with commas, stray characters)
- * into a clean raw number string.
- * - Strips all non-digit / non-dot characters
- * - Keeps only the first dot (subsequent dots are removed)
- * - Caps decimals at 7
- * - Normalises leading zeros ("00" → "0", "01" → "1", but keeps "0.")
- */
-export function parseUsdcInput(text: string): string {
-  if (!text) return "";
+const separatorsByLocale = new Map<string, UsdcSeparators>();
 
-  // Remove everything except digits and dots
-  let cleaned = text.replace(/[^0-9.]/g, "");
+export function getSeparators(locale = "en"): UsdcSeparators {
+  const cached = separatorsByLocale.get(locale);
+  if (cached) return cached;
 
-  // Keep only the first dot
-  const parts = cleaned.split(".");
-  cleaned = parts.shift()! + (parts.length ? "." + parts.join("") : "");
+  const parts = new Intl.NumberFormat(locale).formatToParts(1234.5);
+  const decimal = parts.find((part) => part.type === "decimal")?.value ?? ".";
+  const group =
+    parts.find((part) => part.type === "group")?.value ??
+    new Intl.NumberFormat(locale)
+      .formatToParts(1234567.5)
+      .find((part) => part.type === "group")?.value ??
+    ",";
+  const separators: UsdcSeparators = { group, decimal };
+  separatorsByLocale.set(locale, separators);
+  return separators;
+}
 
-  // Cap decimals at 7
-  const dotIndex = cleaned.indexOf(".");
-  if (dotIndex !== -1 && cleaned.length - dotIndex - 1 > 7) {
-    cleaned = cleaned.slice(0, dotIndex + 8);
+interface NormalizedUsdcInput {
+  cleaned: string;
+  fractionDigits: number;
+}
+
+function normalizeUsdcInput(text: string, locale: string): NormalizedUsdcInput {
+  if (!text) return { cleaned: "", fractionDigits: 0 };
+
+  const { group, decimal } = getSeparators(locale);
+  let filtered = "";
+  for (const char of text) {
+    if ((char >= "0" && char <= "9") || char === group || char === decimal) {
+      filtered += char;
+    }
   }
 
-  // If the integer part is empty, prepend "0" (e.g. ".5" → "0.5")
+  // Ambiguous input with a single separator followed by exactly three digits
+  // (e.g. "1.234" or "1,234") is resolved by the locale's decimal rule:
+  // only the locale's decimal separator introduces a fraction, while the
+  // locale's group separator is stripped. So "1.234" means 1.234 in en but
+  // 1234 in es, and "1,234" means 1234 in en but 1.234 in es.
+  const trailingDecimal = filtered.endsWith(decimal);
+  let cleaned = filtered.split(group).join("");
+  const decimalParts = cleaned.split(decimal);
+  cleaned =
+    decimalParts.shift()! +
+    (decimalParts.length ? "." + decimalParts.join("") : "");
+  if (trailingDecimal && !cleaned.endsWith(".")) {
+    cleaned += ".";
+  }
+
+  const dotIndex = cleaned.indexOf(".");
+  const fractionDigits = dotIndex === -1 ? 0 : cleaned.length - dotIndex - 1;
+  if (fractionDigits > MAX_USDC_FRACTION_DIGITS) {
+    cleaned = cleaned.slice(0, dotIndex + MAX_USDC_FRACTION_DIGITS + 1);
+  }
+
   if (cleaned.startsWith(".")) {
     cleaned = "0" + cleaned;
   }
 
-  // Normalize leading zeros on the integer part
-  // e.g. "00" → "0", "01" → "1", but "0." → "0."
   if (cleaned.startsWith("0") && cleaned.length > 1 && cleaned[1] !== ".") {
     cleaned = cleaned.replace(/^0+/, "");
     if (cleaned === "" || cleaned.startsWith(".")) {
@@ -69,5 +72,53 @@ export function parseUsdcInput(text: string): string {
     }
   }
 
-  return cleaned;
+  return { cleaned, fractionDigits };
+}
+
+/**
+ * Parses a locale-formatted display string into a canonical, locale-independent
+ * USDC amount string with a dot decimal separator and at most 7 fraction digits.
+ */
+export function parseUsdcInput(text: string, locale = "en"): string {
+  return normalizeUsdcInput(text, locale).cleaned;
+}
+
+/** True when the display input contains more than 7 fraction digits. */
+export function hasExcessUsdcPrecision(text: string, locale = "en"): boolean {
+  return (
+    normalizeUsdcInput(text, locale).fractionDigits > MAX_USDC_FRACTION_DIGITS
+  );
+}
+
+/**
+ * Formats a canonical raw USDC amount string for display using the locale's
+ * group and decimal separators, preserving a trailing decimal separator while
+ * the user is typing.
+ */
+export function formatUsdcInput(raw: string, locale = "en"): string {
+  if (!raw) return "";
+
+  const { group, decimal } = getSeparators(locale);
+  const dotIndex = raw.indexOf(".");
+  const integerPart = dotIndex === -1 ? raw : raw.slice(0, dotIndex);
+  let decimalPart = dotIndex === -1 ? "" : raw.slice(dotIndex + 1);
+
+  if (decimalPart.length > MAX_USDC_FRACTION_DIGITS) {
+    decimalPart = decimalPart.slice(0, MAX_USDC_FRACTION_DIGITS);
+  }
+
+  const formattedInteger = integerPart.replace(
+    /\B(?=(\d{3})+(?!\d))/g,
+    group,
+  );
+
+  if (raw.endsWith(".")) {
+    return formattedInteger + decimal;
+  }
+
+  if (decimalPart) {
+    return formattedInteger + decimal + decimalPart;
+  }
+
+  return formattedInteger;
 }
